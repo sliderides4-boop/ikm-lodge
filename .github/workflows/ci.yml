@@ -18,3 +18,11 @@ jobs:
       - run: npm ci --prefix frontend
       - run: npm run build --prefix frontend
       - run: node frontend/test-sql.mjs
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Verify actual first-person walkthrough in WebGL
+        run: |
+          LODGE_MODE=demo python -m uvicorn src.local:app --host 127.0.0.1 --port 8010 > /tmp/lodge-ci.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          sleep 3
+          LODGE_TEST_URL=http://127.0.0.1:8010 PREVIEW_DIR=/tmp/lodge-preview python tests/first_person_flow.py

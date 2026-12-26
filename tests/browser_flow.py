@@ -15,10 +15,10 @@ with sync_playwright() as p:
     expect(page.get_by_role("heading",name="Look around before you book.")).to_be_visible()
     # Render the actual licensed GLB using Chromium's software WebGL renderer.
     page.get_by_role("button",name="Launch 3D room tour").click()
-    expect(page.locator(".tour-local")).to_have_attribute("data-tour-state","ready",timeout=60000)
-    expect(page.locator(".tour-local canvas")).to_be_visible()
-    page.get_by_role("button",name="Camera A different perspective").click()
-    page.wait_for_timeout(1600)
+    expect(page.locator(".walk-viewport")).to_have_attribute("data-tour-state","ready",timeout=60000)
+    expect(page.locator(".walk-viewport canvas")).to_be_visible()
+    page.get_by_role("button",name="Bed & linens").click()
+    page.wait_for_function("JSON.parse(document.querySelector('.walk-viewport').dataset.position).z < 2.1",timeout=90000)
     page.screenshot(path=str(out/"tour-controls.png"))
 
     page.get_by_role("button",name="Find my room").click()
