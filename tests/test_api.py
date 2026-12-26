@@ -63,6 +63,27 @@ class LodgeTests(unittest.TestCase):
                 self.assertEqual([r.status_code for r in results].count(201),1)
                 self.assertEqual([r.status_code for r in results].count(409),4)
         asyncio.run(run())
+    def test_device_photo_upload_and_gallery(self):
+        import io
+        from PIL import Image
+        raw=io.BytesIO(); Image.new("RGB",(200,150),(80,110,90)).save(raw,format="PNG")
+        self.assertEqual(self.client.post("/api/admin/room-photo",content=raw.getvalue(),headers={"Content-Type":"image/png"}).status_code,401)
+        h={**self.login(),"Content-Type":"image/png"}
+        self.assertEqual(self.client.post("/api/admin/room-photo",content=b"not a real image",headers=h).status_code,415)
+        result=self.client.post("/api/admin/room-photo",content=raw.getvalue(),headers=h)
+        self.assertEqual(result.status_code,201,result.text)
+        url=result.json()["url"]; response=self.client.get(url)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.headers["content-type"],"image/jpeg")
+        self.assertEqual(self.client.post("/api/admin/room-photo",content=b"x"*(3*1024*1024+1),headers=h).status_code,413)
+        room={**main.DEMO_ROOMS[0],"number":"91","name":"Uploaded Room","image_url":url,"photo_urls":[url],"tour_model_id":"714b70694e2943c68cfc3ed31234dbce"}
+        result=self.client.post("/api/admin/rooms",json=room,headers=self.login())
+        self.assertEqual(result.status_code,201,result.text)
+        published=next(x for x in self.client.get("/api/rooms").json() if x["name"]=="Uploaded Room")
+        self.assertEqual(published["photo_urls"],[url])
+        self.assertEqual(published["tour_model_id"],room["tour_model_id"])
+        result=self.client.post("/api/admin/rooms",json={**room,"number":"92","tour_model_id":"https://evil.invalid/"},headers=self.login())
+        self.assertEqual(result.status_code,422)
     def test_assistant_and_fail_closed(self):
         r=self.client.post("/api/assistant",json={"message":"Which rooms have ensuite?"})
         self.assertEqual(r.status_code,200); self.assertEqual(r.json()["mode"],"guided"); self.assertIn("en-suite",r.json()["answer"])

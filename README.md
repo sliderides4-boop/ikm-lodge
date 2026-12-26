@@ -1,5 +1,5 @@
 # IKM Lodge — Booking Management System
-**IKM Software | v1.0.0 | Built for small lodges and guesthouses**
+**IKM Software | v1.2.0 | Built for small lodges and guesthouses**
 
 A complete working MVP with guest and staff interfaces. React + Vite, Lucide icons and Motion provide the frontend. FastAPI is the Python service. Production storage is Supabase PostgreSQL and staff authentication is Supabase Auth. Cloudflare Workers runs the Python API and serves the built React assets on the same origin; no Cloudflare database is used.
 
@@ -11,6 +11,14 @@ A complete working MVP with guest and staff interfaces. React + Vite, Lucide ico
 4. Click **Staff portal**. Demo credentials: `admin@demo.local` / `demo-lodge-2026`.
 
 This is a local demo. Sample room data and reservations live only in memory and disappear when the server stops. No live reservations, credentials, payments, data uploads or AI inference calls are made. The local server listens only on loopback. Do not use demo mode on a public server. On macOS/Linux run `bash START_DEMO.sh`. No Node installation is required just to run the bundled demo.
+
+## Premium v1.2 upgrade
+- Licensed free Pexels stock photographs and editorial responsive design. Demo images are clearly labeled illustrative.
+- Staff photo gallery: choose up to five images directly from a device, client-side resize, authenticated server-side decoding/re-encoding (metadata stripped), JPEG storage and guest gallery.
+- Optional Sketchfab room model per listing. The sample uses Modern Bedroom - Baking by RaynaudL (CC BY 4.0). The official Viewer API streams the textured model and provides animated four-angle controls; the source download requires authentication. See /asset-credits.html. No claim that the example is a scan of an actual lodge.
+- 14-day occupancy planner, walk-in reservations, guest room-detail galleries and price/capacity sorting.
+- Existing database users: apply supabase/upgrade_v1_2.sql once; it adds two non-destructive fields and a restricted public-read photo bucket. Fresh projects apply schema.sql then upgrade_v1_2.sql. Staff photos are intended for publication; never upload private documents.
+- Render Python origin includes Pillow for photo processing; the alternate native Python Worker configuration needs image-processing support added before photo uploads. The Render/Cloudflare gateway path supports the full upgrade.
 
 ## Included features
 
@@ -103,7 +111,7 @@ The Cloudflare AI binding is built in. `AI_MODEL` points to the currently docume
 
 ## Tests and evidence
 
-- Python API tests: 6 passed.
+- Python API tests: 7 passed, including photo upload validation and gallery.
 - PGlite (actual PostgreSQL compiled to WASM) schema checks: service-role privileges and anon denial, overlap rejection, idempotency, adjacent stays, server prices, cancellation release, invalid transitions all passed.
 - React optimized production build passed.
 - Desktop and mobile Chromium guest/staff workflows passed with demo data: availability → booking → lookup, guided assistant, staff login → add room → mark paid → guest listing updates. No JavaScript errors or horizontal overflow.

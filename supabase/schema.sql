@@ -16,7 +16,9 @@ create table public.lodge_rooms (
  rate_cents integer not null check (rate_cents between 100 and 1000000),
  amenities text[] not null default '{}',
  active boolean not null default true,
- image_url text not null default '' check (image_url = '' or image_url ~ '^https://')
+ image_url text not null default '' check (image_url = '' or image_url ~ '^https://'),
+ photo_urls text[] not null default '{}' check (cardinality(photo_urls) <= 5),
+ tour_model_id text not null default '' check (tour_model_id = '' or tour_model_id ~ '^[a-f0-9]{32}$')
 );
 create table public.lodge_admins (
  user_id uuid primary key references auth.users(id) on delete cascade

@@ -4,11 +4,11 @@ from datetime import date, datetime, timezone, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import FastAPI, HTTPException, Request, Header
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-app = FastAPI(title="IKM Lodge API", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+app = FastAPI(title="IKM Lodge API", version="1.2.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request, exc):
     return JSONResponse({"detail":[{"loc":list(e["loc"]),"msg":e["msg"]} for e in exc.errors()]},422)
@@ -44,6 +44,8 @@ class Room(BaseModel):
     amenities: list[str] = Field(default_factory=list,max_length=16)
     active: bool = True
     image_url: str = Field(default="",max_length=500)
+    photo_urls: list[str] = Field(default_factory=list,max_length=5)
+    tour_model_id: str = Field(default="",max_length=32)
     @field_validator("number","name","description","beds")
     @classmethod
     def trim(cls,v):
@@ -52,7 +54,19 @@ class Room(BaseModel):
     @field_validator("image_url")
     @classmethod
     def image(cls,v):
-        if v and not re.match(r"^https://[^\s]+$",v): raise ValueError("Use an HTTPS image URL")
+        if v and not (re.match(r"^https://[^\s]+$",v) or re.fullmatch(r"/api/demo/photo/[0-9a-f]{32}\.jpg",v)): raise ValueError("Use a photo uploaded from your device or an HTTPS URL")
+        return v
+    @field_validator("photo_urls")
+    @classmethod
+    def photos(cls,v):
+        if any(len(x)>500 or not (re.match(r"^https://[^\s]+$",x) or re.fullmatch(r"/api/demo/photo/[0-9a-f]{32}\.jpg",x)) for x in v):
+            raise ValueError("Invalid room photo URL")
+        return list(dict.fromkeys(v))
+    @field_validator("tour_model_id")
+    @classmethod
+    def tour_id(cls,v):
+        v=v.strip().lower()
+        if v and not re.fullmatch(r"[0-9a-f]{32}",v): raise ValueError("Enter a valid Sketchfab model ID")
         return v
     @field_validator("amenities")
     @classmethod
@@ -111,6 +125,7 @@ class DemoStore:
         self.rooms=[dict(r,id=str(uuid4())) for r in DEMO_ROOMS]
         self.bookings=[]
         self.sessions={}
+        self.photos={}
         self.lock=asyncio.Lock()
     async def all_rooms(self): return self.rooms[:]
     async def availability(self,p):
@@ -244,14 +259,20 @@ async def staff(request,authorization):
 def public_booking(b):
     return {k:b[k] for k in ("reference","room_name","check_in","check_out","guests","status","payment_status","total_cents")}
 def public_room(r):
-    return {k:r[k] for k in ("id","name","kind","description","capacity","beds","ensuite","rate_cents","amenities","image_url")}
+    return {**{k:r[k] for k in ("id","name","kind","description","capacity","beds","ensuite","rate_cents","amenities","image_url")},
+        "photo_urls":r.get("photo_urls",[]),"tour_model_id":r.get("tour_model_id","")}
+def validate_room_photos(request,p):
+    if not demo(request) and any(x.startswith("/") for x in [p.image_url,*p.photo_urls]):
+        error(422,"Upload a photo to the live storage service")
 
 @app.middleware("http")
 async def protection(request,call_next):
     if request.method in ("POST","PATCH","PUT"):
         length=request.headers.get("content-length")
-        if length and (not length.isdecimal() or int(length)>16000): return JSONResponse({"detail":"Request too large"},413)
-        if len(await request.body())>16000:return JSONResponse({"detail":"Request too large"},413)
+        is_photo=request.url.path=="/api/admin/room-photo" and request.method=="POST"
+        limit=3*1024*1024 if is_photo else 16000
+        if length and (not length.isdecimal() or int(length)>limit): return JSONResponse({"detail":"Request too large"},413)
+        if not is_photo and len(await request.body())>limit:return JSONResponse({"detail":"Request too large"},413)
     # Optional shared key restricts direct API access to the configured Cloudflare gateway.
     origin_key=config(request,"ORIGIN_SHARED_SECRET")
     if request.url.path.startswith("/api/") and request.url.path!="/api/info" and origin_key:
@@ -307,11 +328,66 @@ async def admin_data(request:Request,authorization:str|None=Header(default=None)
 
 @app.post("/api/admin/rooms",status_code=201)
 async def create_room(p:Room,request:Request,authorization:str|None=Header(default=None)):
-    return await (await staff(request,authorization)).save_room(p)
+    db=await staff(request,authorization)
+    validate_room_photos(request,p)
+    return await db.save_room(p)
 
 @app.put("/api/admin/rooms/{room_id}")
 async def edit_room(room_id:UUID,p:Room,request:Request,authorization:str|None=Header(default=None)):
-    return await (await staff(request,authorization)).save_room(p,str(room_id))
+    db=await staff(request,authorization)
+    validate_room_photos(request,p)
+    return await db.save_room(p,str(room_id))
+
+@app.post("/api/admin/room-photo",status_code=201)
+async def upload_room_photo(request:Request,authorization:str|None=Header(default=None)):
+    db=await staff(request,authorization)
+    if request.headers.get("content-type","").split(";")[0] not in ("image/jpeg","image/png","image/webp"):
+        error(415,"Choose a JPEG, PNG or WebP photo")
+    data=bytearray()
+    async for part in request.stream():
+        if len(data)+len(part)>3*1024*1024:error(413,"Photo is too large; maximum 3 MB after compression")
+        data.extend(part)
+    if not data:error(422,"No photo was provided")
+    try:
+        import io
+        from PIL import Image,ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            if im.format not in ("JPEG","PNG","WEBP") or im.width*im.height>20_000_000 or getattr(im,"n_frames",1)>1:
+                error(415,"Choose a single-frame JPEG, PNG or WebP photo under 20 megapixels")
+            im=ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((1600,1600))
+            out=io.BytesIO()
+            im.save(out,format="JPEG",quality=83,optimize=True,progressive=True)
+            data=out.getvalue()
+            if len(data)>1024*1024:error(413,"Please choose a smaller photo")
+    except HTTPException:raise
+    except ImportError:error(503,"Photo processing is available on the Python origin")
+    except Exception:error(415,"The file is not a valid supported image")
+    name=uuid4().hex+".jpg"
+    if demo(request):
+        if len(db.photos)>=24:error(429,"Demo photo limit reached; restart the local demo")
+        db.photos[name]=data
+        return {"url":"/api/demo/photo/"+name}
+    key=db.key
+    if not key.startswith("sb_secret_") and not key.startswith("eyJ"):
+        error(503,"Lodge storage is not configured")
+    headers={"apikey":key,"Content-Type":"image/jpeg","Cache-Control":"max-age=3600","x-upsert":"false"}
+    if not key.startswith("sb_secret_"):headers["Authorization"]="Bearer "+key
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=20) as client:
+            result=await client.post(db.url+"/storage/v1/object/lodge-room-photos/"+name,headers=headers,content=data)
+            if result.status_code>=400:error(503,"Photo storage is unavailable; please retry")
+    except HTTPException:raise
+    except Exception:error(503,"Photo storage is unavailable; please retry")
+    return {"url":db.url+"/storage/v1/object/public/lodge-room-photos/"+name}
+
+@app.get("/api/demo/photo/{name}")
+async def demo_photo(name:str,request:Request):
+    if not demo(request):error(404,"Not found")
+    db=store(request)
+    if name not in db.photos:error(404,"Not found")
+    return Response(content=db.photos[name],media_type="image/jpeg")
 
 @app.patch("/api/admin/bookings/{bid}")
 async def update_booking(bid:UUID,p:UpdateBooking,request:Request,authorization:str|None=Header(default=None)):
