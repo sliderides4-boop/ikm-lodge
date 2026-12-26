@@ -126,3 +126,14 @@ Platform references: [Python Worker and FastAPI](https://developers.cloudflare.c
 
 ## Render + Cloudflare staging
 For the recommended three-service setup, see [DEPLOY_ACCOUNTS.md](DEPLOY_ACCOUNTS.md). The original native Python Worker remains an alternative.
+
+
+## Customer workspace (v1.3)
+Open the guest site's **Guest account** navigation or `/#customer`. Guests can register with email and password, access their private upcoming/history dashboard, reserve using their verified email, link an existing booking by its reference and matching verified email, download booking summaries, cancel their own upcoming unpaid confirmed reservations, and change/reset passwords. Staff permissions remain separate. Anonymous bookings remain supported and are not automatically claimed by email.
+
+### Supabase upgrade and email delivery
+- Existing projects: apply `supabase/upgrade_v1_3_customer.sql` after the v1.2 schema upgrade. New projects: run `supabase/schema.sql` then `supabase/upgrade_v1_3_customer.sql`. Do not rerun the base schema on a populated database.
+- In Supabase **Authentication → URL Configuration**, set Site URL to the deployed HTTPS frontend and add two exact Redirect URLs: `https://ikm-lodge-staging.onrender.com/?auth=confirmed` and `https://ikm-lodge-staging.onrender.com/?auth=recovery` (replace the origin for production). The API uses `LODGE_SITE_URL` as the trusted frontend origin, defaulting to the staging URL.
+- Keep email confirmation enabled. Configure your own trusted SMTP service under **Authentication → Emails → SMTP Settings** before accepting public signups; Supabase's built-in mail service is limited to project-team email addresses and low rate limits. Enable appropriate Auth abuse protection and never expose the server/service key.
+- The customer refresh token is a host-only HttpOnly, Secure, SameSite=Strict cookie. Access tokens stay in memory. Auth ownership is obtained from Supabase Auth's verified user ID and email; the service-role backend enforces ownership and database RPCs restrict claims and cancellations. Direct anon/authenticated table and RPC access remains revoked. Cloudflare gateway forwards only the named customer session cookie on customer API paths.
+- Local demo signup creates temporary in-memory verified users (no email is sent); production uses Supabase email verification. Run `tests/customer_flow.py` against local demo for browser regression and `python -m unittest discover -s tests -p test_api.py` for access control checks.

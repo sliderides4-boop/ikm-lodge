@@ -26,3 +26,4 @@ jobs:
           trap 'kill $! 2>/dev/null || true' EXIT
           sleep 3
           LODGE_TEST_URL=http://127.0.0.1:8010 PREVIEW_DIR=/tmp/lodge-preview python tests/first_person_flow.py
+          LODGE_TEST_URL=http://127.0.0.1:8010 PREVIEW_DIR=/tmp/lodge-preview python tests/customer_flow.py

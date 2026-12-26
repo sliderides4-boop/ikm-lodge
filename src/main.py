@@ -1,5 +1,5 @@
 """IKM Lodge: portable FastAPI service, Supabase production store."""
-import os, re, json, secrets, hmac, asyncio
+import os, re, json, secrets, hmac, asyncio, hashlib
 from datetime import date, datetime, timezone, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-app = FastAPI(title="IKM Lodge API", version="1.2.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+app = FastAPI(title="IKM Lodge API", version="1.3.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request, exc):
     return JSONResponse({"detail":[{"loc":list(e["loc"]),"msg":e["msg"]} for e in exc.errors()]},422)
@@ -108,6 +108,25 @@ class Lookup(BaseModel):
 class Login(BaseModel):
     email: str = Field(min_length=5,max_length=254)
     password: str = Field(min_length=8,max_length=200)
+class CustomerSignup(Login):
+    name: str = Field(min_length=2,max_length=100)
+    @field_validator("email")
+    @classmethod
+    def valid(cls,v):return email_valid(v)
+    @field_validator("name")
+    @classmethod
+    def name_clean(cls,v):
+        if len(v.strip())<2:raise ValueError("Enter your name")
+        return v.strip()
+class CustomerEmail(BaseModel):
+    email: str=Field(min_length=5,max_length=254)
+    @field_validator("email")
+    @classmethod
+    def valid(cls,v):return email_valid(v)
+class CustomerPassword(BaseModel):
+    password:str=Field(min_length=8,max_length=200)
+class ClaimBooking(BaseModel):
+    reference:str=Field(min_length=12,max_length=40)
 class UpdateBooking(BaseModel):
     status: Literal["confirmed","checked_in","checked_out","cancelled"] | None = None
     payment_status: Literal["unpaid","paid","refunded"] | None = None
@@ -125,6 +144,9 @@ class DemoStore:
         self.rooms=[dict(r,id=str(uuid4())) for r in DEMO_ROOMS]
         self.bookings=[]
         self.sessions={}
+        self.customer_accounts={}
+        self.customer_sessions={}
+        self.customer_refresh={}
         self.photos={}
         self.lock=asyncio.Lock()
     async def all_rooms(self): return self.rooms[:]
@@ -132,15 +154,15 @@ class DemoStore:
         return [r for r in self.rooms if r["active"] and r["capacity"]>=p.guests and not any(
             b["room_id"]==r["id"] and b["status"] not in ("cancelled","checked_out")
             and b["check_in"]<str(p.check_out) and b["check_out"]>str(p.check_in) for b in self.bookings)]
-    async def book(self,p):
+    async def book(self,p,customer_id=None):
         async with self.lock:
             existing=next((b for b in self.bookings if b["request_id"]==str(p.request_id)),None)
             if existing:
-                if any(existing[k]!=p.model_dump(mode="json")[k] for k in ("room_id","check_in","check_out","guest_email","guests")): error(409,"Booking request already used")
+                if existing.get("customer_id")!=customer_id or any(existing[k]!=p.model_dump(mode="json")[k] for k in ("room_id","check_in","check_out","guest_email","guests")): error(409,"Booking request already used")
                 return existing
             room=next((r for r in await self.availability(p) if r["id"]==str(p.room_id)),None)
             if not room: error(409,"That room is no longer available for these dates")
-            b=dict(p.model_dump(mode="json"),id=str(uuid4()),reference="IKM-"+secrets.token_hex(12).upper(),status="confirmed",payment_status="unpaid",total_cents=room["rate_cents"]*(p.check_out-p.check_in).days,room_name=room["name"],created_at=datetime.now(timezone.utc).isoformat())
+            b=dict(p.model_dump(mode="json"),customer_id=customer_id,id=str(uuid4()),reference="IKM-"+secrets.token_hex(12).upper(),status="confirmed",payment_status="unpaid",total_cents=room["rate_cents"]*(p.check_out-p.check_in).days,room_name=room["name"],created_at=datetime.now(timezone.utc).isoformat())
             self.bookings.append(b)
             return b
     async def lookup(self,p):
@@ -167,6 +189,56 @@ class DemoStore:
         return {"access_token":token}
     async def verify(self,token):
         if self.sessions.get(token,datetime.min.replace(tzinfo=timezone.utc))<datetime.now(timezone.utc): error(401,"Please sign in again")
+    def _customer_session(self,user):
+        access=secrets.token_urlsafe(32);refresh=secrets.token_urlsafe(40)
+        self.customer_sessions[access]=(user,datetime.now(timezone.utc)+timedelta(hours=1))
+        self.customer_refresh[refresh]=(user,access)
+        return {"access_token":access,"refresh_token":refresh,"expires_in":3600,"user":user}
+    async def customer_signup(self,p):
+        email=p.email
+        if email=="admin@demo.local":return {"confirmation_required":False}
+        if email not in self.customer_accounts:
+            salt=secrets.token_bytes(16);digest=hashlib.scrypt(p.password.encode(),salt=salt,n=2**14,r=8,p=1)
+            user={"id":str(uuid4()),"email":email,"email_confirmed_at":datetime.now(timezone.utc).isoformat(),"user_metadata":{"name":p.name}}
+            self.customer_accounts[email]=(salt,digest,user)
+        return {"confirmation_required":False}
+    async def customer_login(self,p):
+        row=self.customer_accounts.get(p.email.strip().lower())
+        if not row:error(401,"Invalid email or password")
+        salt,digest,user=row
+        if not hmac.compare_digest(digest,hashlib.scrypt(p.password.encode(),salt=salt,n=2**14,r=8,p=1)):error(401,"Invalid email or password")
+        return self._customer_session(user)
+    async def customer_resume(self,refresh):
+        row=self.customer_refresh.pop(refresh,None)
+        if not row:error(401,"Please sign in again")
+        self.customer_sessions.pop(row[1],None)
+        return self._customer_session(row[0])
+    async def customer_user(self,token):
+        row=self.customer_sessions.get(token)
+        if not row or row[1]<datetime.now(timezone.utc):error(401,"Please sign in again")
+        return row[0]
+    async def customer_logout(self,token,refresh):
+        row=self.customer_refresh.pop(refresh,None)
+        if row:self.customer_sessions.pop(row[1],None)
+        self.customer_sessions.pop(token,None)
+    async def customer_recover(self,p):return {"message":"Password reset email is disabled in local demo mode."}
+    async def customer_password(self,token,p):
+        user=await self.customer_user(token);salt=secrets.token_bytes(16)
+        self.customer_accounts[user["email"]]=(salt,hashlib.scrypt(p.password.encode(),salt=salt,n=2**14,r=8,p=1),user)
+    async def customer_bookings(self,uid):
+        return [b for b in self.bookings[::-1] if b.get("customer_id")==uid]
+    async def customer_claim(self,user,reference):
+        async with self.lock:
+            b=next((b for b in self.bookings if b["reference"]==reference.strip().upper() and b["guest_email"]==user["email"] and b.get("customer_id") in (None,user["id"])),None)
+            if b:b["customer_id"]=user["id"]
+            return b
+    async def customer_cancel(self,uid,bid):
+        async with self.lock:
+            b=next((b for b in self.bookings if b["id"]==bid and b.get("customer_id")==uid),None)
+            if not b:return None
+            if b["status"]!="confirmed" or b["payment_status"]!="unpaid" or b["check_in"]<=str(today()):error(409,"Contact the lodge for cancellation")
+            b["status"]="cancelled";return b
+
 
 DEMO=None
 def validate_transition(b,p):
@@ -181,11 +253,11 @@ async def http(request,url,method="GET",headers=None,payload=None):
         opts={"method":method,"headers":headers or {}}
         if payload is not None: opts["body"]=json.dumps(payload)
         res=await fetch(url,**opts)
-        return res.status, await res.json()
+        return res.status, (None if res.status==204 else await res.json())
     import httpx
     async with httpx.AsyncClient(timeout=12) as client:
         res=await client.request(method,url,headers=headers,json=payload)
-        return res.status_code,res.json()
+        return res.status_code,(None if res.status_code==204 or not res.content else res.json())
 
 class SupabaseStore:
     def __init__(self,request):
@@ -211,8 +283,10 @@ class SupabaseStore:
         return await self.call("/rest/v1/lodge_rooms?select=*&order=number.asc&limit=500")
     async def availability(self,p):
         return await self.call("/rest/v1/rpc/lodge_available","POST",{"p_in":str(p.check_in),"p_out":str(p.check_out),"p_guests":p.guests})
-    async def book(self,p):
-        return await self.call("/rest/v1/rpc/lodge_book","POST",{"p":p.model_dump(mode="json")})
+    async def book(self,p,customer_id=None):
+        data=p.model_dump(mode="json")
+        if customer_id:data["customer_id"]=customer_id
+        return await self.call("/rest/v1/rpc/lodge_book","POST",{"p":data})
     async def lookup(self,p):
         from urllib.parse import quote
         rows=await self.call("/rest/v1/lodge_bookings?select=*&reference=eq."+quote(p.reference.strip().upper(),safe="")+"&guest_email=eq."+quote(p.email,safe="")+"&limit=1")
@@ -243,6 +317,55 @@ class SupabaseStore:
         except (KeyError,ValueError):error(401,"Invalid session")
         admins=await self.call("/rest/v1/lodge_admins?select=user_id&user_id=eq."+uid+"&limit=1")
         if not admins:error(403,"Staff access required")
+    async def customer_auth(self,path,method="POST",payload=None,token=None,kind="login"):
+        headers={"apikey":self.public,"Content-Type":"application/json"}
+        if token:headers["Authorization"]="Bearer "+token
+        try:status,data=await http(self.request,self.url+"/auth/v1/"+path,method,headers,payload)
+        except Exception:error(503,"Customer sign-in service is temporarily unavailable")
+        if status>=400:
+            code=data.get("error_code") or data.get("code") if isinstance(data,dict) else ""
+            if status==429:error(429,"Too many attempts. Please wait before trying again.")
+            if code in ("email_not_confirmed",):error(403,"Please verify your email address before signing in.")
+            if kind in ("signup","recover") and (status>=500 or code in ("email_address_not_authorized","over_email_send_rate_limit","smtp_error")):error(503,"Verification email could not be sent. Please try again later or contact the lodge.")
+            if kind=="signup" and code in ("user_already_exists","email_exists"):return {}
+            if kind=="signup" and code in ("weak_password","validation_failed"):error(422,"Choose a stronger password and valid email address.")
+            if kind=="recover" and status in (400,404,422):return {}
+            if kind=="password":error(422,"Password could not be updated. Use a different strong password or request a new reset link.")
+            error(401,"Invalid email, password or expired session")
+        return data
+    def redirect(self,kind):
+        from urllib.parse import quote
+        origin=config(self.request,"LODGE_SITE_URL","https://ikm-lodge-staging.onrender.com").rstrip("/")
+        if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?",origin):error(503,"Account email redirect is not configured")
+        return quote(origin+"/?auth="+kind,safe="")
+    async def customer_signup(self,p):
+        await self.customer_auth("signup?redirect_to="+self.redirect("confirmed"),payload={"email":p.email,"password":p.password,"data":{"name":p.name}},kind="signup")
+        # Do not grant a session during signup; require a normal verified sign-in.
+        return {"confirmation_required":True}
+    async def customer_login(self,p):
+        return await self.customer_auth("token?grant_type=password",payload={"email":p.email.strip().lower(),"password":p.password})
+    async def customer_resume(self,refresh):
+        return await self.customer_auth("token?grant_type=refresh_token",payload={"refresh_token":refresh})
+    async def customer_user(self,token):
+        return await self.customer_auth("user","GET",token=token)
+    async def customer_logout(self,token,refresh):
+        if token:
+            # Supabase logout returns 204 without JSON; direct request avoids parsing an empty response.
+            headers={"apikey":self.public,"Authorization":"Bearer "+token}
+            try:await http(self.request,self.url+"/auth/v1/logout?scope=local","POST",headers)
+            except Exception:pass
+    async def customer_recover(self,p):
+        await self.customer_auth("recover?redirect_to="+self.redirect("recovery"),payload={"email":p.email},kind="recover")
+        return {"message":"If the account exists, a password reset link will be sent."}
+    async def customer_password(self,token,p):
+        await self.customer_auth("user","PUT",payload={"password":p.password},token=token,kind="password")
+    async def customer_bookings(self,uid):
+        return await self.call("/rest/v1/lodge_bookings?select=*&customer_id=eq."+uid+"&order=created_at.desc&limit=250")
+    async def customer_claim(self,user,reference):
+        return await self.call("/rest/v1/rpc/lodge_claim_booking","POST",{"p_customer":user["id"],"p_email":user["email"],"p_reference":reference})
+    async def customer_cancel(self,uid,bid):
+        return await self.call("/rest/v1/rpc/lodge_customer_cancel","POST",{"p_customer":uid,"p_id":bid})
+
 
 def store(request):
     global DEMO
@@ -280,7 +403,7 @@ async def protection(request,call_next):
             return JSONResponse({"detail":"Gateway authorization required"},403)
     # Worker binding is optional in local mode; require production limiters.
     env=request.scope.get("env")
-    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant"):
+    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant","/api/customer/signup","/api/customer/login","/api/customer/session","/api/customer/recover","/api/customer/claim","/api/customer/bookings","/api/customer/logout","/api/customer/password"):
         try:
             from js import JSON
             ip=request.headers.get("cf-connecting-ip","unknown")
@@ -289,6 +412,9 @@ async def protection(request,call_next):
             if not result.success: return JSONResponse({"detail":"Too many requests. Try again shortly."},429)
         except Exception:
             return JSONResponse({"detail":"Security service unavailable"},503)
+    if request.url.path.startswith("/api/customer/") and request.method in ("POST","PATCH","PUT","DELETE"):
+        # Cookie-bearing customer actions must be initiated by the same-origin application; HTML forms cannot set this header.
+        if request.headers.get("x-ikm-customer")!="1":return JSONResponse({"detail":"Customer request header required"},403)
     response=await call_next(request)
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
@@ -317,6 +443,75 @@ async def lookup(p:Lookup,request:Request):
     result=await store(request).lookup(p)
     if not result:error(404,"No reservation matches those details")
     return public_booking(result)
+
+CUSTOMER_COOKIE="ikm_customer_refresh"
+def customer_identity(raw):
+    try:uid=str(UUID(raw["id"]));email=email_valid(raw["email"])
+    except (KeyError,TypeError,ValueError):error(401,"Invalid customer session")
+    if not raw.get("email_confirmed_at") or raw.get("is_anonymous"):error(403,"Verify your email address first")
+    meta=raw.get("user_metadata") or {}
+    return {"id":uid,"email":email,"name":str(meta.get("name") or email.split("@")[0])[:100]}
+def customer_token(authorization):
+    if not authorization or not authorization.startswith("Bearer ") or len(authorization)>12000:error(401,"Customer sign-in required")
+    return authorization[7:]
+async def customer_guard(request,authorization):
+    db=store(request);user=customer_identity(await db.customer_user(customer_token(authorization)))
+    return db,user
+def customer_receipt(b):
+    return {**public_booking(b),"id":b["id"],"special_requests":b.get("special_requests",""),"guest_name":b["guest_name"],"guest_phone":b["guest_phone"],"can_cancel":b["status"]=="confirmed" and b["payment_status"]=="unpaid" and b["check_in"]>str(today())}
+def customer_session_result(request,data):
+    user=customer_identity(data.get("user") or {})
+    if not data.get("access_token") or not data.get("refresh_token"):error(401,"Please sign in again")
+    res=JSONResponse({"access_token":data["access_token"],"expires_in":data.get("expires_in",3600),"user":user})
+    res.set_cookie(CUSTOMER_COOKIE,data["refresh_token"],httponly=True,secure=not demo(request),samesite="strict",path="/api/customer",max_age=30*24*3600)
+    return res
+@app.post("/api/customer/signup",status_code=201)
+async def customer_signup(p:CustomerSignup,request:Request):
+    return await store(request).customer_signup(p)
+@app.post("/api/customer/login")
+async def customer_login(p:Login,request:Request):
+    return customer_session_result(request,await store(request).customer_login(p))
+@app.post("/api/customer/session")
+async def customer_session(request:Request):
+    refresh=request.cookies.get(CUSTOMER_COOKIE)
+    if not refresh:error(401,"Please sign in again")
+    return customer_session_result(request,await store(request).customer_resume(refresh))
+@app.post("/api/customer/logout")
+async def customer_logout(request:Request,authorization:str|None=Header(default=None)):
+    token=authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    refresh=request.cookies.get(CUSTOMER_COOKIE,"")
+    await store(request).customer_logout(token,refresh)
+    res=JSONResponse({"ok":True});res.delete_cookie(CUSTOMER_COOKIE,path="/api/customer",secure=not demo(request),httponly=True,samesite="strict");return res
+@app.post("/api/customer/recover")
+async def customer_recover(p:CustomerEmail,request:Request):
+    return await store(request).customer_recover(p)
+@app.post("/api/customer/password")
+async def customer_password(p:CustomerPassword,request:Request,authorization:str|None=Header(default=None)):
+    db,user=await customer_guard(request,authorization)
+    await db.customer_password(customer_token(authorization),p)
+    return {"ok":True}
+@app.get("/api/customer/me")
+async def customer_me(request:Request,authorization:str|None=Header(default=None)):
+    db,user=await customer_guard(request,authorization)
+    return {"user":user,"bookings":[customer_receipt(b) for b in await db.customer_bookings(user["id"])]}
+@app.post("/api/customer/bookings",status_code=201)
+async def customer_book(p:Booking,request:Request,authorization:str|None=Header(default=None)):
+    db,user=await customer_guard(request,authorization)
+    # Never trust ownership or email from the browser.
+    if p.guest_email!=user["email"]:error(422,"Use your verified account email to book")
+    return customer_receipt(await db.book(p,user["id"]))
+@app.post("/api/customer/claim")
+async def customer_claim(p:ClaimBooking,request:Request,authorization:str|None=Header(default=None)):
+    db,user=await customer_guard(request,authorization)
+    b=await db.customer_claim(user,p.reference)
+    if not b:error(404,"No matching reservation is available to link to this account")
+    return customer_receipt(b)
+@app.post("/api/customer/bookings/{bid}/cancel")
+async def customer_cancel(bid:UUID,request:Request,authorization:str|None=Header(default=None)):
+    db,user=await customer_guard(request,authorization)
+    b=await db.customer_cancel(user["id"],str(bid))
+    if not b:error(404,"Reservation not found")
+    return customer_receipt(b)
 
 @app.post("/api/admin/login")
 async def login(p:Login,request:Request):return await store(request).login(p,request)

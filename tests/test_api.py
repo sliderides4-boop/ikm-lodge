@@ -84,6 +84,45 @@ class LodgeTests(unittest.TestCase):
         self.assertEqual(published["tour_model_id"],room["tour_model_id"])
         result=self.client.post("/api/admin/rooms",json={**room,"number":"92","tour_model_id":"https://evil.invalid/"},headers=self.login())
         self.assertEqual(result.status_code,422)
+    def customer(self,email,name):
+        client=TestClient(main.app)
+        h={"X-IKM-Customer":"1"}
+        payload={"email":email,"password":"Customer-demo-2026","name":name}
+        self.assertEqual(client.post("/api/customer/signup",json=payload,headers=h).status_code,201)
+        r=client.post("/api/customer/login",json=payload,headers=h)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertNotIn("refresh_token",r.json());self.assertIn("HttpOnly",r.headers["set-cookie"])
+        return client,{**h,"Authorization":"Bearer "+r.json()["access_token"]}
+    def test_customer_accounts_ownership_and_session(self):
+        a,ha=self.customer("alice@example.test","Alice")
+        b,hb=self.customer("bob@example.test","Bob")
+        self.assertEqual(a.get("/api/customer/me").status_code,401)
+        self.assertEqual(a.get("/api/admin/data",headers=ha).status_code,401)
+        self.assertEqual(a.post("/api/customer/session").status_code,403)
+        stay={**self.booking,"guest_email":"alice@example.test","check_in":str(main.today()+timedelta(days=1)),"check_out":str(main.today()+timedelta(days=3))}
+        self.assertEqual(a.post("/api/customer/bookings",json={**stay,"guest_email":"bob@example.test"},headers=ha).status_code,422)
+        r=a.post("/api/customer/bookings",json={**stay,"customer_id":str(uuid4())},headers=ha)
+        self.assertEqual(r.status_code,201,r.text);booking=r.json()
+        self.assertEqual(a.get("/api/customer/me",headers=ha).json()["bookings"][0]["id"],booking["id"])
+        self.assertEqual(b.get("/api/customer/me",headers=hb).json()["bookings"],[])
+        self.assertEqual(b.post("/api/customer/bookings/"+booking["id"]+"/cancel",headers=hb).status_code,404)
+        self.assertEqual(b.post("/api/customer/claim",json={"reference":booking["reference"]},headers=hb).status_code,404)
+        self.assertEqual(self.client.post("/api/bookings",json=stay).status_code,409)
+        refresh=a.post("/api/customer/session",headers={"X-IKM-Customer":"1"})
+        self.assertEqual(refresh.status_code,200)
+        self.assertEqual(a.get("/api/customer/me",headers=ha).status_code,401)
+        ha={"X-IKM-Customer":"1","Authorization":"Bearer "+refresh.json()["access_token"]}
+        r=a.post("/api/customer/bookings/"+booking["id"]+"/cancel",headers=ha)
+        self.assertEqual(r.json()["status"],"cancelled")
+        self.assertEqual(a.post("/api/customer/logout",headers=ha).status_code,200)
+        self.assertEqual(a.post("/api/customer/session",headers={"X-IKM-Customer":"1"}).status_code,401)
+    def test_claim_existing_guest_booking(self):
+        result=self.client.post("/api/bookings",json=self.booking).json()
+        c,h=self.customer("guest@example.com","Guest")
+        self.assertEqual(c.get("/api/customer/me",headers=h).json()["bookings"],[])
+        self.assertEqual(c.post("/api/customer/claim",headers=h,json={"reference":result["reference"]}).status_code,200)
+        self.assertEqual(c.get("/api/customer/me",headers=h).json()["bookings"][0]["reference"],result["reference"])
+        self.assertEqual(c.post("/api/customer/bookings/"+c.get("/api/customer/me",headers=h).json()["bookings"][0]["id"]+"/cancel",headers=h).status_code,409)
     def test_assistant_and_fail_closed(self):
         r=self.client.post("/api/assistant",json={"message":"Which rooms have ensuite?"})
         self.assertEqual(r.status_code,200); self.assertEqual(r.json()["mode"],"guided"); self.assertIn("en-suite",r.json()["answer"])
