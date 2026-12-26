@@ -40,6 +40,10 @@ with sync_playwright() as p:
             expect(page.get_by_title("Interactive Sketchfab room tour")).to_be_visible()
             expect(page.locator(".tour-loading")).to_have_count(0)
             page.get_by_role("button",name="Use standard viewer").click()
+        if kind in ["error","sdk-fail"]:
+            expect(page.get_by_text("Sketchfab did not finish loading.")).to_be_visible()
+            expect(page.get_by_role("button",name="Built-in room")).to_have_attribute("aria-pressed","true")
+            page.get_by_role("button",name="Try standard embed").click()
         iframe=page.get_by_title("Standard Sketchfab room viewer")
         expect(iframe).to_be_visible()
         assert MODEL in iframe.get_attribute("src")

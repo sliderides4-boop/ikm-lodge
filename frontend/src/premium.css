@@ -124,3 +124,5 @@ footer a{color:#24533c;text-decoration:underline}
 .tour-external-help p{font-size:12px;line-height:1.55;margin:0;color:#62756a}
 .tour-viewer-actions{display:flex;flex-direction:column;gap:8px;margin-top:auto}
 .tour-viewer-actions .secondary{display:flex;justify-content:center;align-items:center;gap:7px;font-size:12px;text-align:center}
+.tour-failure{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 14px;padding:13px 15px;background:#fcf5df;color:#604f2b;border:1px solid #eddab0;border-radius:10px;font-size:12px}
+.tour-failure>div{flex:1;min-width:180px}.tour-failure p{margin:4px 0 0;line-height:1.4}.tour-failure a{display:inline-flex;align-items:center;gap:5px;text-decoration:underline;color:#324d35;font-weight:650}
