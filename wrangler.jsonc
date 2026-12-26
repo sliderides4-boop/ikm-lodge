@@ -1,0 +1,14 @@
+{
+  "name": "ikm-lodge",
+  "main": "src/main.py",
+  "compatibility_date": "2026-12-26",
+  "compatibility_flags": ["python_workers"],
+  "assets": {
+    "directory": "./frontend/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {"LODGE_NAME": "IKM Lodge", "ENABLE_AI": "false", "AI_MODEL": "@cf/ibm-granite/granite-4.0-h-micro"},
+  "ai": {"binding":"AI"},
+  "ratelimits": [{"name":"RATE_LIMITER","namespace_id":"26012601","simple":{"limit":10,"period":60}}]
+}

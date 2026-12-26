@@ -1,0 +1,72 @@
+import unittest, os, asyncio
+from datetime import timedelta
+from uuid import uuid4
+from fastapi.testclient import TestClient
+from src import main
+import httpx
+
+class LodgeTests(unittest.TestCase):
+    def setUp(self):
+        os.environ["LODGE_MODE"]="demo"
+        main.DEMO=None
+        self.client=TestClient(main.app)
+        self.room=self.client.get("/api/rooms").json()[0]
+        self.stay={"check_in":str(main.today()),"check_out":str(main.today()+timedelta(days=2)),"guests":2}
+        self.booking={**self.stay,"room_id":self.room["id"],"request_id":str(uuid4()),"guest_email":"guest@example.com","guest_name":"Test Guest","guest_phone":"+263770000000"}
+    def login(self):
+        r=self.client.post("/api/admin/login",json={"email":"admin@demo.local","password":"demo-lodge-2026"})
+        self.assertEqual(r.status_code,200)
+        return {"Authorization":"Bearer "+r.json()["access_token"]}
+    def test_booking_price_availability_and_lookup(self):
+        r=self.client.post("/api/bookings",json={**self.booking,"total_cents":1})
+        self.assertEqual(r.status_code,201,r.text)
+        a=r.json();self.assertEqual(a["total_cents"],self.room["rate_cents"]*2)
+        self.assertNotIn("guest_email",a)
+        self.assertEqual(self.client.post("/api/bookings",json=self.booking).json()["reference"],a["reference"])
+        available=self.client.post("/api/availability",json=self.stay).json()
+        self.assertNotIn(self.room["id"],[x["id"] for x in available])
+        self.assertEqual(self.client.post("/api/bookings",json={**self.booking,"request_id":str(uuid4())}).status_code,409)
+        self.assertEqual(self.client.post("/api/lookup",json={"reference":a["reference"],"email":"wrong@example.com"}).status_code,404)
+        self.assertEqual(self.client.post("/api/lookup",json={"reference":a["reference"],"email":"guest@example.com"}).json(),a)
+    def test_validation(self):
+        self.assertEqual(self.client.post("/api/availability",json={**self.stay,"check_out":self.stay["check_in"]}).status_code,422)
+        self.assertEqual(self.client.post("/api/bookings",json={**self.booking,"guest_email":"not-an-email"}).status_code,422)
+        self.assertEqual(self.client.post("/api/bookings",json={**self.booking,"guests":8}).status_code,409)
+    def test_admin_access_room_and_cancellation(self):
+        self.assertEqual(self.client.get("/api/admin/data").status_code,401)
+        self.assertEqual(self.client.get("/api/admin/data",headers={"Authorization":"Bearer fake"}).status_code,401)
+        h=self.login()
+        r={**main.DEMO_ROOMS[0],"number":"90","name":"Test Suite","ensuite":True,"rate_cents":8000}
+        created=self.client.post("/api/admin/rooms",json=r,headers=h)
+        self.assertEqual(created.status_code,201,created.text)
+        rid=created.json()["id"]
+        self.assertTrue(any(x["id"]==rid for x in self.client.get("/api/rooms").json()))
+        self.assertEqual(self.client.post("/api/admin/rooms",json=r,headers=h).status_code,409)
+        self.assertEqual(self.client.put("/api/admin/rooms/"+rid,json={**r,"active":False},headers=h).status_code,200)
+        self.assertFalse(any(x["id"]==rid for x in self.client.get("/api/rooms").json()))
+        self.client.post("/api/bookings",json=self.booking)
+        b=self.client.get("/api/admin/data",headers=h).json()["bookings"][0]
+        self.assertEqual(self.client.patch("/api/admin/bookings/"+b["id"],json={"status":"checked_out"},headers=h).status_code,409)
+        self.assertEqual(self.client.patch("/api/admin/bookings/"+b["id"],json={"status":"cancelled"},headers=h).status_code,200)
+        self.assertTrue(any(x["id"]==self.room["id"] for x in self.client.post("/api/availability",json=self.stay).json()))
+    def test_checkin_checkout_and_payment(self):
+        self.client.post("/api/bookings",json=self.booking)
+        h=self.login();b=self.client.get("/api/admin/data",headers=h).json()["bookings"][0]
+        url="/api/admin/bookings/"+b["id"]
+        self.assertEqual(self.client.patch(url,json={"payment_status":"refunded"},headers=h).status_code,409)
+        self.assertEqual(self.client.patch(url,json={"payment_status":"paid","status":"checked_in"},headers=h).status_code,200)
+        self.assertEqual(self.client.patch(url,json={"status":"checked_out"},headers=h).json()["status"],"checked_out")
+    def test_concurrent_reservation(self):
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),base_url="http://test") as c:
+                results=await asyncio.gather(*[c.post("/api/bookings",json={**self.booking,"request_id":str(uuid4())}) for _ in range(5)])
+                self.assertEqual([r.status_code for r in results].count(201),1)
+                self.assertEqual([r.status_code for r in results].count(409),4)
+        asyncio.run(run())
+    def test_assistant_and_fail_closed(self):
+        r=self.client.post("/api/assistant",json={"message":"Which rooms have ensuite?"})
+        self.assertEqual(r.status_code,200); self.assertEqual(r.json()["mode"],"guided"); self.assertIn("en-suite",r.json()["answer"])
+        os.environ.pop("LODGE_MODE",None)
+        self.assertEqual(self.client.get("/api/rooms").status_code,503)
+
+if __name__=="__main__": unittest.main()

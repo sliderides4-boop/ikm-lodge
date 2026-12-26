@@ -1,0 +1,28 @@
+# Single free staging web service. Supabase is the database (no Render DB).
+services:
+  - type: web
+    name: ikm-lodge-staging
+    runtime: python
+    region: frankfurt
+    plan: free
+    autoDeployTrigger: 'off'
+    buildCommand: pip install -r requirements-local.txt && npm ci --prefix frontend && npm run build --prefix frontend
+    startCommand: uvicorn src.local:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/info
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+      - key: NODE_VERSION
+        value: "24.24.0"
+      - key: LODGE_NAME
+        value: "IKM Lodge"
+      - key: STAGING_MODE
+        value: "true"
+      - key: ENABLE_AI
+        value: "false"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SERVER_KEY
+        sync: false

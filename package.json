@@ -1,0 +1,19 @@
+{
+  "name": "ikm-lodge",
+  "version": "1.0.0",
+  "description": "",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "build": "npm run build --prefix frontend",
+    "test": "python -m unittest discover -s tests -p test_api.py -v && node frontend/test-sql.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "commonjs",
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  },
+  "private": true
+}
