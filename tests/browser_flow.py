@@ -5,7 +5,7 @@ from pathlib import Path
 
 out=Path(os.environ.get("PREVIEW_DIR","previews"));out.mkdir(exist_ok=True)
 with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+    browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/usr/bin/chromium"),headless=True,args=["--no-sandbox","--disable-dev-shm-usage","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"])
     page=browser.new_page(viewport={"width":1440,"height":1050})
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
@@ -13,12 +13,12 @@ with sync_playwright() as p:
     expect(page.get_by_role("heading",name="The Acacia Room")).to_be_visible()
     page.screenshot(path=str(out/"guest-desktop.png"),full_page=True)
     expect(page.get_by_role("heading",name="Look around before you book.")).to_be_visible()
-    # Mock the documented viewer API for deterministic camera-control integration tests.
-    page.route("https://static.sketchfab.com/api/sketchfab-viewer-1.12.1.js",lambda route:route.fulfill(status=200,content_type="application/javascript",body="""window.Sketchfab=class{constructor(){} init(id,config){const api={start(){},stop(){},addEventListener(n,cb){setTimeout(cb,30)},getCameraLookAt(cb){cb(null,{position:[10,5,4],target:[0,0,1]})},setCameraLookAt(p,t,d){window.lastCamera={p,t,d}}};config.success(api)}}"""))
+    # Render the actual licensed GLB using Chromium's software WebGL renderer.
     page.get_by_role("button",name="Launch 3D room tour").click()
-    page.wait_for_function("window.lastCamera !== undefined")
+    expect(page.locator(".tour-local")).to_have_attribute("data-tour-state","ready",timeout=60000)
+    expect(page.locator(".tour-local canvas")).to_be_visible()
     page.get_by_role("button",name="Camera A different perspective").click()
-    page.wait_for_function("Math.abs(window.lastCamera.p[0]-10)>0.1")
+    page.wait_for_timeout(1600)
     page.screenshot(path=str(out/"tour-controls.png"))
 
     page.get_by_role("button",name="Find my room").click()

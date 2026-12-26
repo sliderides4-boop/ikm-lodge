@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prebuild": "node prepare-model.mjs",
+    "predev": "node prepare-model.mjs"
   },
   "keywords": [],
   "author": "",
@@ -14,7 +16,8 @@
     "lucide-react": "1.96.0",
     "motion": "15.0.3",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.4",
