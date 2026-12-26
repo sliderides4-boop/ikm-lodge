@@ -1,9 +1,11 @@
 import React,{useEffect,useRef,useState,lazy,Suspense} from 'react';
-import {Box,ArrowUpRight,RotateCcw,MousePointer2,Maximize,ArrowDown,CheckCircle} from 'lucide-react';
+import {Box,ArrowUpRight,RotateCcw,MousePointer2,ArrowDown} from 'lucide-react';
 const LocalTour=lazy(()=>import('./local-tour.jsx'));
 const LOCAL_LINK='https://vinish.dev/free-3d-models/premium-bedrooms';
 export const SAMPLE_MODEL='sample-bedroom';
-const SAMPLE_URL='https://sketchfab.com/3d-models/modern-bedroom-baking-714b70694e2943c68cfc3ed31234dbce';
+const SKETCHFAB_SAMPLE='714b70694e2943c68cfc3ed31234dbce';
+const SAMPLE_URL='https://sketchfab.com/3d-models/modern-bedroom-baking-'+SKETCHFAB_SAMPLE;
+const SDK_VERSION='1.12.1';
 const angles=[
   {name:'The arrival',copy:'Take in the room’s layout from the featured viewpoint.',angle:0,zoom:1},
   {name:'Rest & unwind',copy:'Angle left to appreciate the sleeping area and textures.',angle:-0.43,zoom:1},
@@ -13,19 +15,110 @@ const angles=[
 let sdkPromise;
 function loadSDK(){
  if(window.Sketchfab)return Promise.resolve(window.Sketchfab);
- if(!sdkPromise){sdkPromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://static.sketchfab.com/api/sketchfab-viewer-1.12.1.js';script.async=true;script.onload=()=>window.Sketchfab?resolve(window.Sketchfab):reject(Error('Viewer unavailable'));script.onerror=()=>reject(Error('Viewer unavailable'));document.head.append(script)}).catch(e=>{sdkPromise=null;throw e})}
+ if(!sdkPromise)sdkPromise=new Promise((resolve,reject)=>{
+   const script=document.createElement('script');
+   script.src='https://static.sketchfab.com/api/sketchfab-viewer-'+SDK_VERSION+'.js';
+   script.async=true;
+   const fail=()=>{script.remove();reject(new Error('Viewer SDK unavailable'))};
+   const timer=setTimeout(fail,12000);
+   script.onload=()=>{clearTimeout(timer);window.Sketchfab?resolve(window.Sketchfab):fail()};
+   script.onerror=()=>{clearTimeout(timer);fail()};
+   document.head.append(script);
+ }).catch(e=>{sdkPromise=null;throw e});
  return sdkPromise;
 }
-export default function Tour({modelId=SAMPLE_MODEL,embedded=false}){
- const iframe=useRef(),apiRef=useRef(),base=useRef(),steps=useRef(),readyRef=useRef(false);
- const [started,setStarted]=useState(false),[ready,setReady]=useState(false),[selected,setSelected]=useState(0),[error,setError]=useState(''),[reset,setReset]=useState(0);
- const isSample=modelId===SAMPLE_MODEL, modelLink=isSample?SAMPLE_URL:`https://sketchfab.com/models/${modelId}`;
- useEffect(()=>{if(!started||isSample)return;let disposed=false,timeout=setTimeout(()=>{if(!readyRef.current)setError('The external 3D viewer is taking longer than expected. You can open the official model directly.')},22000);
- loadSDK().then(Sketchfab=>{if(disposed)return;let client=new Sketchfab(iframe.current);client.init(modelId,{autostart:1,ui_theme:'dark',ui_infos:1,ui_controls:1,success:api=>{if(disposed)return;apiRef.current=api;api.start();api.addEventListener('viewerready',()=>{if(disposed)return;api.getCameraLookAt((err,camera)=>{if(disposed)return;if(err||!camera?.position||!camera?.target){setError('The model is interactive, but preset camera control is unavailable. Use its built-in controls.');return;}base.current=camera;readyRef.current=true;setReady(true);setError('');clearTimeout(timeout)})})},error:()=>{if(!disposed)setError('This 3D model could not be loaded. Open it on Sketchfab to explore.')}})}).catch(()=>!disposed&&setError('The Sketchfab viewer could not connect. Open the official model instead.'));
- return()=>{disposed=true;clearTimeout(timeout);if(apiRef.current)try{apiRef.current.stop()}catch{}apiRef.current=null;base.current=null;readyRef.current=false;setReady(false)}
- },[started,modelId,isSample]);
- useEffect(()=>{if(!ready||!base.current)return;let {position,target}=base.current,a=angles[selected],d=position.map((v,i)=>v-target[i]);const cos=Math.cos(a.angle),sin=Math.sin(a.angle);const result=[target[0]+(d[0]*cos-d[1]*sin)*a.zoom,target[1]+(d[0]*sin+d[1]*cos)*a.zoom,target[2]+d[2]*a.zoom];apiRef.current?.setCameraLookAt(result,target,window.matchMedia('(prefers-reduced-motion: reduce)').matches?0:1.6)},[ready,selected,reset]);
- useEffect(()=>{const node=steps.current;if(!node||!started)return;const ob=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)setSelected(Number(e.target.dataset.index))},{root:node,threshold:.65});Array.from(node.children).forEach(n=>ob.observe(n));return()=>ob.disconnect()},[started]);
+function validCamera(camera){
+ return [camera?.position,camera?.target].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite));
+}
+export default function Tour({modelId=SAMPLE_MODEL}){
+ const isSample=modelId===SAMPLE_MODEL;
+ const externalId=isSample?SKETCHFAB_SAMPLE:modelId;
+ const modelLink=isSample?SAMPLE_URL:'https://sketchfab.com/models/'+externalId;
+ const embedLink='https://sketchfab.com/models/'+externalId+'/embed?autostart=1&ui_theme=dark';
+ const iframe=useRef(null),apiRef=useRef(null),base=useRef(null),steps=useRef(null);
+ const [mode,setMode]=useState(isSample?'local':'external'),[started,setStarted]=useState(false);
+ const [status,setStatus]=useState('idle'),[selected,setSelected]=useState(0),[reset,setReset]=useState(0),[attempt,setAttempt]=useState(0);
+ const local=mode==='local', direct=mode==='direct', cameraAvailable=local||status==='ready';
+ const iframeProps={allow:'autoplay; fullscreen; xr-spatial-tracking; execution-while-out-of-viewport; execution-while-not-rendered; web-share',allowFullScreen:true,referrerPolicy:'strict-origin-when-cross-origin',className:'tour-iframe'};
+ useEffect(()=>{
+   if(!started||mode!=='external')return;
+   let disposed=false,viewerReady=false,cameraTimer;
+   setStatus('loading');
+   const fallback=()=>{if(!disposed&&!viewerReady){setMode('direct');setStatus('direct')}};
+   const timer=setTimeout(fallback,25000);
+   loadSDK().then(Sketchfab=>{
+     if(disposed||!iframe.current)return;
+     const client=new Sketchfab(SDK_VERSION,iframe.current);
+     client.init(externalId,{
+       autostart:1,ui_theme:'dark',ui_infos:1,
+       success:api=>{
+         if(disposed)return;
+         apiRef.current=api;
+         api.addEventListener('viewerready',()=>{
+           if(disposed||viewerReady)return;
+           viewerReady=true;
+           clearTimeout(timer);
+           // The frame is usable already. A camera API failure must never conceal it.
+           setStatus('camera-pending');
+           cameraTimer=setTimeout(()=>{if(!disposed&&!base.current)setStatus('manual')},5000);
+           try{
+             api.getCameraLookAt((err,camera)=>{
+               if(disposed)return;
+               clearTimeout(cameraTimer);
+               if(err||!validCamera(camera)){setStatus('manual');return}
+               base.current=camera;
+               setStatus('ready');
+             });
+           }catch{clearTimeout(cameraTimer);setStatus('manual')}
+         });
+         try{api.start()}catch{fallback()}
+       },
+       error:fallback
+     });
+   }).catch(fallback);
+   return()=>{
+     disposed=true;clearTimeout(timer);clearTimeout(cameraTimer);
+     if(apiRef.current)try{apiRef.current.stop()}catch{}
+     apiRef.current=null;base.current=null;
+   };
+ },[started,mode,externalId,attempt]);
+ useEffect(()=>{
+   if(mode!=='external'||status!=='ready'||!base.current)return;
+   const {position,target}=base.current,a=angles[selected],d=position.map((v,i)=>v-target[i]),cos=Math.cos(a.angle),sin=Math.sin(a.angle);
+   const result=[target[0]+(d[0]*cos-d[1]*sin)*a.zoom,target[1]+(d[0]*sin+d[1]*cos)*a.zoom,target[2]+d[2]*a.zoom];
+   try{apiRef.current?.setCameraLookAt(result,target,window.matchMedia('(prefers-reduced-motion: reduce)').matches?0:1.6)}catch{setStatus('manual')}
+ },[mode,status,selected,reset]);
+ useEffect(()=>{
+   const node=steps.current;if(!node||!started||!cameraAvailable)return;
+   const ob=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)setSelected(Number(e.target.dataset.index))},{root:node,threshold:.65});
+   Array.from(node.children).forEach(n=>ob.observe(n));return()=>ob.disconnect();
+ },[started,cameraAvailable]);
  function choose(i){setSelected(i);steps.current?.children[i]?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})}
- return <section className="tour-section" aria-label="Interactive sample room tour"><div className="tour-heading"><div><span className="eyebrow dark"><Box size={15}/> EXPLORE IN 3D</span><h2>Look around before you book.</h2><p>{isSample?'A guided concept-room tour, presented as an example rather than an exact room layout.':'A room model provided by lodge staff. Use the model’s controls to explore.'}</p></div><span className="tour-kicker"><MousePointer2 size={18}/> Drag · Zoom · Explore</span></div><div className="tour-workspace"><div className="tour-window">{!started?<div className="tour-poster"><img src="/photos/tour.webp" alt="Illustration of a sample bedroom walkthrough"/><div className="tour-poster-overlay"><span className="tour-tag">LIVE 3D EXPERIENCE</span><button className="primary tour-start" onClick={()=>setStarted(true)}><Box size={20}/> Launch 3D room tour <ArrowUpRight size={17}/></button><small>{isSample?'Loads the locally hosted textured room.':'Loads the interactive viewer from Sketchfab.'}</small></div></div>:isSample?<Suspense fallback={<div className="tour-iframe tour-loading">Preparing 3D graphics…</div>}><LocalTour selected={selected} reset={reset}/></Suspense>:<><iframe ref={iframe} title="Interactive Sketchfab room tour" allow="autoplay; fullscreen; xr-spatial-tracking" allowFullScreen className="tour-iframe"/>{!ready&&<div className="tour-loading" role="status">{error||'Loading interactive 3D model…'}{error&&<a href={modelLink} target="_blank" rel="noreferrer">Open official model <ArrowUpRight size={15}/></a>}</div>}</>}<div className="tour-bottom"><span><Box size={15}/> {isSample?'Illustrative room · 3D model':'Room visualization · 3D model'}</span><a href={isSample?LOCAL_LINK:modelLink} target="_blank" rel="noreferrer">{isSample?'Model source':'Sketchfab'} <ArrowUpRight size={14}/></a></div></div><div className="tour-controls"><div className="tour-controls-head"><span>VIRTUAL WALKTHROUGH</span><strong>{String(selected+1).padStart(2,'0')} / 04</strong></div><div ref={steps} className="tour-steps" tabIndex={0} aria-label="Scroll to change camera angle">{angles.map((a,i)=><button type="button" key={a.name} data-index={i} onClick={()=>{if(!started)setStarted(true);choose(i)}} className={selected===i?'tour-step selected':'tour-step'}><span>0{i+1}</span><div><b>{a.name}</b><small>{a.copy}</small></div><ArrowDown size={15}/></button>)}</div><div className="tour-controls-bottom"><div className="tour-dots">{angles.map((a,i)=><button aria-label={`Camera ${a.name}`} key={i} className={selected===i?'active':''} onClick={()=>{if(!started)setStarted(true);choose(i)}}/>)}</div><button className="text-btn" onClick={()=>{choose(0);setReset(v=>v+1)}}><RotateCcw size={15}/> Reset camera</button></div></div></div><p className="fine tour-credit">{isSample?<>“Scandinavian Light Bedroom” by <a href={LOCAL_LINK} target="_blank" rel="noreferrer">vinish.dev</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Downloaded and hosted with IKM Lodge. <a href={SAMPLE_URL} target="_blank" rel="noreferrer">Alternative Sketchfab concept by RaynaudL (CC BY 4.0)</a>.</>:<>Model attribution is displayed in the official viewer. Only property-owned or appropriately licensed models should be attached.</>}</p></section>
+ function selectMode(next){setMode(next);setStatus(next==='external'?'loading':next==='direct'?'direct':'idle');setStarted(true);setSelected(0);setAttempt(v=>v+1)}
+ const notice=direct?'Using the standard Sketchfab embed. Drag or zoom inside the room.':status==='manual'?'The room is loaded. Use the viewer’s own controls; preset camera control is unavailable.':status==='camera-pending'?'Room loaded; preparing guided camera controls.':status==='loading'?'Connecting to Sketchfab… you can switch to the standard viewer at any time.':'';
+ return <section className="tour-section" aria-label={isSample?'Interactive sample room tour':'Interactive property room tour'}>
+   <div className="tour-heading"><div><span className="eyebrow dark"><Box size={15}/> EXPLORE IN 3D</span><h2>Look around before you book.</h2><p>{isSample?'Choose either concept-room tour. Both are illustrative, not scans of an actual lodge.':'A room model provided by lodge staff. Use the model’s controls to explore.'}</p></div><span className="tour-kicker"><MousePointer2 size={18}/> Drag · Zoom · Explore</span></div>
+   {isSample&&<div className="tour-selector" role="group" aria-label="Choose 3D viewer">
+     <button type="button" className={local?'secondary active':'secondary'} aria-pressed={local} onClick={()=>selectMode('local')}><Box size={16}/> Built-in room</button>
+     <button type="button" className={!local?'secondary active':'secondary'} aria-pressed={!local} onClick={()=>selectMode('external')}><Box size={16}/> Sketchfab room</button>
+   </div>}
+   <div className="tour-workspace">
+     <div className="tour-window">
+       {!started?<div className="tour-poster"><img src="/photos/tour.webp" alt="Illustration of a sample bedroom walkthrough"/><div className="tour-poster-overlay"><span className="tour-tag">LIVE 3D EXPERIENCE</span><button className="primary tour-start" onClick={()=>setStarted(true)}><Box size={20}/> Launch 3D room tour <ArrowUpRight size={17}/></button><small>{local?'Loads the locally hosted textured room.':'Loads the interactive viewer from Sketchfab.'}</small></div></div>:local?<Suspense fallback={<div className="tour-iframe tour-loading">Preparing 3D graphics…</div>}><LocalTour selected={selected} reset={reset}/></Suspense>:direct?<iframe key={'direct-'+attempt} src={embedLink} title="Standard Sketchfab room viewer" {...iframeProps}/>:<iframe key={'sdk-'+attempt} ref={iframe} title="Interactive Sketchfab room tour" {...iframeProps}/>}
+       <div className="tour-bottom"><span><Box size={15}/> {isSample?'Illustrative room · 3D model':'Room visualization · 3D model'}</span><a href={local?LOCAL_LINK:embedLink} target="_blank" rel="noopener">{local?'Model source':'Open full viewer'} <ArrowUpRight size={14}/></a></div>
+     </div>
+     <div className="tour-controls">
+       <div className="tour-controls-head"><span>{cameraAvailable?'VIRTUAL WALKTHROUGH':'INTERACTIVE VIEWER'}</span>{cameraAvailable&&<strong>{String(selected+1).padStart(2,'0')} / 04</strong>}</div>
+       {cameraAvailable?<><div ref={steps} className="tour-steps" tabIndex={0} aria-label="Scroll to change camera angle">{angles.map((a,i)=><button type="button" key={a.name} data-index={i} onClick={()=>{if(!started)setStarted(true);choose(i)}} className={selected===i?'tour-step selected':'tour-step'}><span>0{i+1}</span><div><b>{a.name}</b><small>{a.copy}</small></div><ArrowDown size={15}/></button>)}</div>
+       <div className="tour-controls-bottom"><div className="tour-dots">{angles.map((a,i)=><button aria-label={'Camera '+a.name} key={i} className={selected===i?'active':''} onClick={()=>{if(!started)setStarted(true);choose(i)}}/>)}</div><button className="text-btn" onClick={()=>{choose(0);setReset(v=>v+1)}}><RotateCcw size={15}/> Reset camera</button></div></>:<div className="tour-external-help"><b>Explore freely</b><p>Drag to rotate or use the viewer’s zoom and fullscreen controls.</p><p role="status" data-viewer-state={status}>{notice||'Launch the room tour to begin.'}</p></div>}
+       {!local&&<div className="tour-viewer-actions">
+         {mode==='external'&&<button type="button" className="secondary" onClick={()=>selectMode('direct')}>Use standard viewer</button>}
+         {mode==='direct'&&<button type="button" className="secondary" onClick={()=>selectMode('external')}><RotateCcw size={15}/> Retry guided camera</button>}
+         <a className="secondary" href={embedLink} target="_blank" rel="noopener">Open in new tab <ArrowUpRight size={15}/></a>
+         {isSample&&<button type="button" className="text-btn" onClick={()=>selectMode('local')}>Switch to built-in room</button>}
+       </div>}
+     </div>
+   </div>
+   <p className="fine tour-credit">{isSample?local?<>“Scandinavian Light Bedroom” by <a href={LOCAL_LINK} target="_blank" rel="noreferrer">vinish.dev</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Downloaded and hosted with IKM Lodge.</>:<>“Modern Bedroom - Baking” by <a href={modelLink} target="_blank" rel="noreferrer">RaynaudL</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, streamed from Sketchfab.</>:<>Model attribution is displayed in the official viewer. Only property-owned or appropriately licensed models should be attached.</>}</p>
+ </section>
 }
