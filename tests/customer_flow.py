@@ -13,6 +13,9 @@ with sync_playwright() as p:
     page.goto(BASE,wait_until="networkidle")
     page.get_by_role("button",name="Guest account").click()
     expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=15000)
+    expect(page.get_by_role("button",name="Continue with Google")).to_be_visible()
+    page.get_by_role("button",name="Continue with Google").click()
+    expect(page.get_by_text("Google sign-in is unavailable in the local demo.")).to_be_visible()
     page.screenshot(path=str(out/"customer-login.png"),full_page=True)
     page.get_by_role("button",name="Create an account").click()
     page.get_by_label("Full name").fill("Alice Guest")
@@ -66,5 +69,16 @@ with sync_playwright() as p:
     mobile.get_by_role("button",name="Toggle workspace navigation").tap()
     mobile.get_by_role("button",name="My reservations").tap()
     expect(mobile.get_by_role("heading",name="My reservations.")).to_be_visible()
+    # Verify the browser callback exchanges only its one-time code, never a URL token.
+    oauth=browser.new_page()
+    def exchange(route):
+        assert route.request.post_data_json=={"code":"test-one-time-code"}
+        route.fulfill(json={"access_token":"test-access","user":{"id":"test-id","name":"Google Guest","email":"google@example.test"}})
+    oauth.route("**/api/customer/google/exchange",exchange)
+    oauth.route("**/api/customer/me",lambda route:route.fulfill(json={"bookings":[]}))
+    oauth.goto(BASE+"/?auth=google&code=test-one-time-code",wait_until="networkidle")
+    expect(oauth.get_by_role("heading",name="Welcome, Google.")).to_be_visible()
+    assert "code=" not in oauth.url and oauth.url.endswith("#customer")
+    oauth.close()
     browser.close()
     print("PASS: customer registration, sign-in, secure refresh, prefilled booking, private reservation, cancel, sign-out, mobile navigation")

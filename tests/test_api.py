@@ -123,6 +123,43 @@ class LodgeTests(unittest.TestCase):
         self.assertEqual(c.post("/api/customer/claim",headers=h,json={"reference":result["reference"]}).status_code,200)
         self.assertEqual(c.get("/api/customer/me",headers=h).json()["bookings"][0]["reference"],result["reference"])
         self.assertEqual(c.post("/api/customer/bookings/"+c.get("/api/customer/me",headers=h).json()["bookings"][0]["id"]+"/cancel",headers=h).status_code,409)
+    def test_google_pkce_and_verified_customer_session(self):
+        from unittest.mock import patch, AsyncMock
+        from urllib.parse import parse_qs,urlparse
+        import base64, hashlib
+        settings=(200,{"external":{"google":True}})
+        user={"id":str(uuid4()),"email":"google-user@example.test","email_confirmed_at":"2026-01-01T00:00:00Z","user_metadata":{"full_name":"Google Guest"}}
+        token={"access_token":"test-access","refresh_token":"test-refresh","user":user}
+        h={"X-IKM-Customer":"1"}
+        secure=TestClient(main.app,base_url="https://ikm-lodge-staging.onrender.com")
+        env={"LODGE_MODE":"production","SUPABASE_URL":"https://test.supabase.co","SUPABASE_SERVER_KEY":"test-server","SUPABASE_PUBLISHABLE_KEY":"test-public"}
+        with patch.dict(os.environ,env),patch.object(main,"http",new_callable=AsyncMock) as remote:
+            remote.return_value=(200,{"external":{"google":False}})
+            self.assertEqual(secure.post("/api/customer/google/start",headers=h).status_code,503)
+            self.assertEqual(secure.post("/api/customer/google/start").status_code,403)
+            self.assertEqual(secure.post(main.GOOGLE_PATH,json={"code":"fake"},headers=h).status_code,401)
+            remote.return_value=settings
+            r=secure.post("/api/customer/google/start",headers=h)
+            self.assertEqual(r.status_code,200,r.text)
+            verifier=secure.cookies.get(main.GOOGLE_COOKIE)
+            self.assertIn("HttpOnly",r.headers["set-cookie"]);self.assertIn("Secure",r.headers["set-cookie"])
+            self.assertNotIn(verifier,r.text)
+            q=parse_qs(urlparse(r.json()["url"]).query)
+            self.assertEqual(q["provider"],["google"])
+            self.assertEqual(q["redirect_to"],["https://ikm-lodge-staging.onrender.com/?auth=google"])
+            self.assertEqual(q["code_challenge_method"],["s256"])
+            self.assertEqual(q["code_challenge"],[base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")])
+            remote.return_value=(200,{**token,"user":{**user,"email_confirmed_at":None}})
+            self.assertEqual(secure.post(main.GOOGLE_PATH,json={"code":"fake"},headers=h).status_code,403)
+            remote.return_value=(200,token)
+            r=secure.post(main.GOOGLE_PATH,json={"code":"one-time-code"},headers=h)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(remote.call_args.args[1],"https://test.supabase.co/auth/v1/token?grant_type=pkce")
+            self.assertEqual(remote.call_args.args[4],{"auth_code":"one-time-code","code_verifier":verifier})
+            self.assertEqual(r.json()["user"]["name"],"Google Guest")
+            self.assertNotIn("refresh_token",r.json());self.assertEqual(secure.cookies.get(main.CUSTOMER_COOKIE),"test-refresh")
+            self.assertIsNone(secure.cookies.get(main.GOOGLE_COOKIE))
+            self.assertEqual(secure.post(main.GOOGLE_PATH,json={"code":"fake"},headers=h).status_code,401)
     def test_assistant_and_fail_closed(self):
         r=self.client.post("/api/assistant",json={"message":"Which rooms have ensuite?"})
         self.assertEqual(r.status_code,200); self.assertEqual(r.json()["mode"],"guided"); self.assertIn("en-suite",r.json()["answer"])

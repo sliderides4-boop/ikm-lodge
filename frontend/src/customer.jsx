@@ -11,18 +11,19 @@ const money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).
 const dateLabel=d=>new Date(d+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
 const statusLabel=s=>s.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
 
-export default function CustomerPortal({info,onBack,components,authNotice,recoveryToken,onRecoveryDone}){
+export default function CustomerPortal({info,onBack,components,authNotice,googleCode,onGoogleDone,recoveryToken,onRecoveryDone}){
  const {Brand,Spinner,Notice,BookingModal,RoomCard,RoomDetails,Assistant,Modal}=components;
  const [session,setSession]=useState(null),[checking,setChecking]=useState(true),[mode,setMode]=useState(recoveryToken?'reset':'login'),[err,setErr]=useState(''),[message,setMessage]=useState(authNotice||''),[busy,setBusy]=useState(false);
  const [form,setForm]=useState({name:'',email:'',password:''});
  const [tab,setTab]=useState('Overview'),[bookings,setBookings]=useState([]),[loading,setLoading]=useState(false),[stay,setStay]=useState(initialStay),[selection,setSelection]=useState(null),[rooms,setRooms]=useState([]),[chosen,setChosen]=useState(null),[details,setDetails]=useState(null),[reference,setReference]=useState(''),[searching,setSearching]=useState(false),[working,setWorking]=useState(''),[navOpen,setNavOpen]=useState(false),[password,setPassword]=useState(''),[confirmCancel,setConfirmCancel]=useState(null);
  const current=useRef(null),resumePending=useRef(null);
+ useEffect(()=>{if(authNotice)setMessage(authNotice)},[authNotice]);
  function save(s){current.current=s;setSession(s)}
  async function resume(){
    if(!resumePending.current)resumePending.current=customerApi('/session',{method:'POST'}).then(s=>{save(s);return s}).finally(()=>{resumePending.current=null});
    return resumePending.current
  }
- useEffect(()=>{let live=true;if(recoveryToken){setChecking(false);return}resume().catch(()=>{}).finally(()=>{if(live)setChecking(false)});return()=>{live=false}},[]);
+ useEffect(()=>{let live=true;if(recoveryToken){setChecking(false);return}if(googleCode){customerApi('/google/exchange',{method:'POST',body:{code:googleCode}}).then(save).catch(()=>setErr('Google sign-in could not be completed. Please try again.')).finally(()=>{onGoogleDone?.();if(live)setChecking(false)});return()=>{live=false}}resume().catch(()=>{}).finally(()=>{if(live)setChecking(false)});return()=>{live=false}},[]);
  async function request(path,opts={}){
    let s=current.current;if(!s)s=await resume();
    try{return await customerApi(path,{...opts,token:s.access_token})}
@@ -30,6 +31,10 @@ export default function CustomerPortal({info,onBack,components,authNotice,recove
  }
  async function load(){setLoading(true);try{const result=await request('/me');setBookings(result.bookings)}catch(e){setErr(e.message)}finally{setLoading(false)}}
  useEffect(()=>{if(session?.user?.id)load()},[session?.user?.id]);
+ async function googleSignIn(){
+   setBusy(true);setErr('');setMessage('');
+   try{const r=await customerApi('/google/start',{method:'POST'});window.location.assign(r.url)}catch(e){setErr(e.message);setBusy(false)}
+ }
  function changeMode(m){setMode(m);setErr('');setMessage('');setForm(f=>({...f,password:''}))}
  async function authSubmit(e){
    e.preventDefault();setBusy(true);setErr('');setMessage('');
@@ -61,6 +66,7 @@ export default function CustomerPortal({info,onBack,components,authNotice,recove
  if(!session)return <div className="customer-auth-page">
    <div className="customer-auth-picture"><img src="/photos/hero.webp" alt="Illustrative lodge terrace at sunset"/><div className="customer-auth-overlay"/><div className="customer-auth-copy"><Brand name={info.name} onClick={onBack}/><span className="eyebrow">YOUR PRIVATE GUEST WORKSPACE</span><h1>Make yourself<br/><em>at home.</em></h1><p>Plan your stay, keep all your reservations in one place and enjoy a simpler direct booking experience.</p><div><ShieldCheck size={20}/> Your reservations stay private</div><div><CalendarDays size={20}/> Book and manage stays anytime</div></div></div>
    <div className="customer-auth-form"><button className="text-btn" onClick={onBack}><House size={17}/> Back to lodge</button><div className="customer-auth-card"><span className="customer-icon"><UserRound size={26}/></span><span className="eyebrow dark">GUEST ACCOUNT</span><h2>{mode==='signup'?'Create your account':mode==='recover'?'Reset your password':mode==='reset'?'Choose a new password':'Welcome back'}</h2><p>{mode==='signup'?'Register with your email to unlock your personal workspace.':mode==='recover'?'Enter your email to request a secure reset link.':mode==='reset'?'Choose a strong password for your account.':'Sign in to view and manage your reservations.'}</p><Notice text={err}/>{message&&<div className="customer-message" role="status"><CheckCircle size={17}/>{message}</div>}
+   {(mode==='login'||mode==='signup')&&<><button type="button" className="google-signin wide" disabled={busy} onClick={googleSignIn}><svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4H24v7.6h11a9.4 9.4 0 0 1-4.1 6.2v5.2h6.6c3.9-3.6 6.1-8.9 6.1-15z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5.2c-1.8 1.2-4.1 1.9-6.9 1.9-5.3 0-9.9-3.6-11.5-8.4H5.7v5.4A20 20 0 0 0 24 44z"/><path fill="#FBBC05" d="M12.5 27.4a12 12 0 0 1 0-6.8v-5.4H5.7a20 20 0 0 0 0 17.6z"/><path fill="#EA4335" d="M24 12.2c3 0 5.6 1 7.7 3l5.8-5.8A19.3 19.3 0 0 0 24 4a20 20 0 0 0-18.3 11.2l6.8 5.4C14.1 15.8 18.7 12.2 24 12.2z"/></svg> Continue with Google</button><div className="customer-auth-divider"><span>or use email</span></div></>}
    <form onSubmit={authSubmit}>{mode==='signup'&&<label>Full name<input autoComplete="name" required minLength="2" maxLength="100" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label>}{mode!=='reset'&&<label>Email address<input required type="email" autoComplete="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></label>}{mode!=='recover'&&<label>{mode==='reset'?'New password':'Password'}<input required type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength="8" maxLength="200" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>}<button className="primary wide" disabled={busy}>{busy?<Spinner/>:<ArrowRight size={18}/>} {mode==='signup'?'Create account':mode==='recover'?'Send reset link':mode==='reset'?'Update password':'Sign in'}</button></form>
    {mode==='login'?<><button className="text-btn customer-forgot" onClick={()=>changeMode('recover')}>Forgot password?</button><p className="customer-auth-switch">New to IKM Lodge? <button className="text-btn" onClick={()=>changeMode('signup')}>Create an account</button></p></>:<p className="customer-auth-switch">Already have an account? <button className="text-btn" onClick={()=>{onRecoveryDone?.();changeMode('login')}}>Sign in</button></p>}{info.demo&&<p className="fine">Local demo accounts and bookings are temporary. No real email is sent.</p>}{info.staging&&<p className="fine">Staging environment. Use a test email and no real payment information.</p>}</div></div>
  </div>;

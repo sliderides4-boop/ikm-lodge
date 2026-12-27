@@ -75,6 +75,7 @@ function Admin({info,token,onLogout,onBack}){const [tab,setTab]=useState('Overvi
 function App(){
  const [info,setInfo]=useState({name:'IKM Lodge',demo:false});
  const [route,setRoute]=useState(()=>location.hash==='#staff'?'staff':location.hash==='#customer'||new URLSearchParams(location.search).has('auth')?'customer':'home');
+ const [googleCode,setGoogleCode]=useState(()=>{const p=new URLSearchParams(location.search);return p.get('auth')==='google'?p.get('code'):null});
  const [token,setToken]=useState('');const [authNotice,setAuthNotice]=useState('');const [recoveryToken,setRecoveryToken]=useState(()=>{const p=new URLSearchParams(location.search),f=new URLSearchParams(location.hash.slice(1));return p.get("auth")==="recovery"&&f.get("type")==="recovery"?f.get("access_token"):null});
  useEffect(()=>{
   api('/info').then(setInfo).catch(()=>{});
@@ -82,6 +83,7 @@ function App(){
   if(auth){
    if(auth==='recovery'&&fragment.get('access_token')&&fragment.get('type')==='recovery'){setRecoveryToken(fragment.get('access_token'));setAuthNotice('Create a new password for your account.')}
    else if(fragment.get('error'))setAuthNotice('This verification or reset link has expired. Request a new link.');
+   else if(auth==='google'&&!params.get('code'))setAuthNotice('Google sign-in was cancelled or expired. Please try again.');
    else if(auth==='confirmed')setAuthNotice('Email verification complete. Sign in to your guest workspace.');
    else if(auth==='recovery')setAuthNotice('Reset link is invalid or expired. Request a new link.');
    history.replaceState(null,'',location.pathname+'#customer');setRoute('customer');
@@ -90,6 +92,6 @@ function App(){
   window.addEventListener('hashchange',hash);return()=>window.removeEventListener('hashchange',hash)
  },[]);
  const navigate=v=>{setRoute(v);location.hash=v;window.scrollTo(0,0)};
- return route==='staff'?token?<Admin info={info} token={token} onLogout={()=>setToken('')} onBack={()=>navigate('home')}/>:<AdminLogin info={info} onBack={()=>navigate('home')} onLogin={setToken}/>:route==='customer'?<CustomerPortal key={recoveryToken?'recovery':'normal'} info={info} onBack={()=>navigate('home')} authNotice={authNotice} recoveryToken={recoveryToken} onRecoveryDone={()=>{setRecoveryToken(null);setAuthNotice("You can now sign in with your account password.")}} components={{Brand,Spinner,Notice,BookingModal,RoomCard,RoomDetails,Assistant,Modal}}/>:<Guest info={info} onAdmin={()=>navigate('staff')} onCustomer={()=>navigate('customer')}/>
+ return route==='staff'?token?<Admin info={info} token={token} onLogout={()=>setToken('')} onBack={()=>navigate('home')}/>:<AdminLogin info={info} onBack={()=>navigate('home')} onLogin={setToken}/>:route==='customer'?<CustomerPortal key={recoveryToken?'recovery':'normal'} info={info} onBack={()=>navigate('home')} authNotice={authNotice} googleCode={googleCode} onGoogleDone={()=>setGoogleCode(null)} recoveryToken={recoveryToken} onRecoveryDone={()=>{setRecoveryToken(null);setAuthNotice("You can now sign in with your account password.")}} components={{Brand,Spinner,Notice,BookingModal,RoomCard,RoomDetails,Assistant,Modal}}/>:<Guest info={info} onAdmin={()=>navigate('staff')} onCustomer={()=>navigate('customer')}/>
 }
 createRoot(document.getElementById('root')).render(<App/>);

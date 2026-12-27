@@ -1,5 +1,5 @@
 """IKM Lodge: portable FastAPI service, Supabase production store."""
-import os, re, json, secrets, hmac, asyncio, hashlib
+import os, re, json, secrets, hmac, asyncio, hashlib, base64
 from datetime import date, datetime, timezone, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-app = FastAPI(title="IKM Lodge API", version="1.3.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+app = FastAPI(title="IKM Lodge API", version="1.4.0", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request, exc):
     return JSONResponse({"detail":[{"loc":list(e["loc"]),"msg":e["msg"]} for e in exc.errors()]},422)
@@ -98,6 +98,9 @@ class Booking(Stay):
     def nonempty(cls,v):
         if not v.strip(): raise ValueError("Required")
         return v.strip()
+
+class GoogleExchange(BaseModel):
+    code: str = Field(min_length=1,max_length=2048)
 
 class Lookup(BaseModel):
     reference: str = Field(min_length=12,max_length=40)
@@ -338,6 +341,15 @@ class SupabaseStore:
         origin=config(self.request,"LODGE_SITE_URL","https://ikm-lodge-staging.onrender.com").rstrip("/")
         if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?",origin):error(503,"Account email redirect is not configured")
         return quote(origin+"/?auth="+kind,safe="")
+    async def google_start(self,verifier):
+        from urllib.parse import urlencode,unquote
+        settings=await self.customer_auth("settings","GET")
+        if settings.get("external",{}).get("google") is not True:
+            error(503,"Google sign-in is not configured yet. Sign in with your email for now.")
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        return self.url+"/auth/v1/authorize?"+urlencode({"provider":"google","redirect_to":unquote(self.redirect("google")),"code_challenge":challenge,"code_challenge_method":"s256"})
+    async def google_exchange(self,code,verifier):
+        return await self.customer_auth("token?grant_type=pkce",payload={"auth_code":code,"code_verifier":verifier})
     async def customer_signup(self,p):
         await self.customer_auth("signup?redirect_to="+self.redirect("confirmed"),payload={"email":p.email,"password":p.password,"data":{"name":p.name}},kind="signup")
         # Do not grant a session during signup; require a normal verified sign-in.
@@ -403,7 +415,7 @@ async def protection(request,call_next):
             return JSONResponse({"detail":"Gateway authorization required"},403)
     # Worker binding is optional in local mode; require production limiters.
     env=request.scope.get("env")
-    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant","/api/customer/signup","/api/customer/login","/api/customer/session","/api/customer/recover","/api/customer/claim","/api/customer/bookings","/api/customer/logout","/api/customer/password"):
+    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant","/api/customer/signup","/api/customer/login","/api/customer/session","/api/customer/recover","/api/customer/claim","/api/customer/bookings","/api/customer/logout","/api/customer/password","/api/customer/google/start","/api/customer/google/exchange"):
         try:
             from js import JSON
             ip=request.headers.get("cf-connecting-ip","unknown")
@@ -445,12 +457,14 @@ async def lookup(p:Lookup,request:Request):
     return public_booking(result)
 
 CUSTOMER_COOKIE="ikm_customer_refresh"
+GOOGLE_COOKIE="ikm_google_verifier"
+GOOGLE_PATH="/api/customer/google/exchange"
 def customer_identity(raw):
     try:uid=str(UUID(raw["id"]));email=email_valid(raw["email"])
     except (KeyError,TypeError,ValueError):error(401,"Invalid customer session")
     if not raw.get("email_confirmed_at") or raw.get("is_anonymous"):error(403,"Verify your email address first")
     meta=raw.get("user_metadata") or {}
-    return {"id":uid,"email":email,"name":str(meta.get("name") or email.split("@")[0])[:100]}
+    return {"id":uid,"email":email,"name":str(meta.get("name") or meta.get("full_name") or email.split("@")[0])[:100]}
 def customer_token(authorization):
     if not authorization or not authorization.startswith("Bearer ") or len(authorization)>12000:error(401,"Customer sign-in required")
     return authorization[7:]
@@ -465,6 +479,23 @@ def customer_session_result(request,data):
     res=JSONResponse({"access_token":data["access_token"],"expires_in":data.get("expires_in",3600),"user":user})
     res.set_cookie(CUSTOMER_COOKIE,data["refresh_token"],httponly=True,secure=not demo(request),samesite="strict",path="/api/customer",max_age=30*24*3600)
     return res
+@app.post("/api/customer/google/start")
+async def google_start(request:Request):
+    if demo(request):error(503,"Google sign-in is unavailable in the local demo.")
+    verifier=secrets.token_urlsafe(48)
+    url=await store(request).google_start(verifier)
+    res=JSONResponse({"url":url})
+    res.set_cookie(GOOGLE_COOKIE,verifier,httponly=True,secure=True,samesite="lax",path=GOOGLE_PATH,max_age=300)
+    return res
+@app.post(GOOGLE_PATH)
+async def google_exchange(p:GoogleExchange,request:Request):
+    if demo(request):error(503,"Google sign-in is unavailable in the local demo.")
+    verifier=request.cookies.get(GOOGLE_COOKIE,"")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{64}",verifier):error(401,"Google sign-in expired. Start again.")
+    result=customer_session_result(request,await store(request).google_exchange(p.code,verifier))
+    result.delete_cookie(GOOGLE_COOKIE,path=GOOGLE_PATH,secure=True,httponly=True,samesite="lax")
+    return result
+
 @app.post("/api/customer/signup",status_code=201)
 async def customer_signup(p:CustomerSignup,request:Request):
     return await store(request).customer_signup(p)
