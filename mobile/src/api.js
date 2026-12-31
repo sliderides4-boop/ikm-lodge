@@ -1,9 +1,10 @@
 import {Capacitor,CapacitorHttp} from '@capacitor/core';
-export const ORIGIN='https://ikm-lodge-staging.onrender.com';
+export const ORIGIN=import.meta.env?.VITE_PROPERTY_ORIGIN||'';
 let transportOverride; // test injection only; not exposed to DOM
 export function setTestTransport(fn){transportOverride=fn}
 export class ApiError extends Error{constructor(message,status){super(message);this.status=status}}
 export async function request(path,{method='GET',token,data}={}){
+ if(!ORIGIN&&!transportOverride)throw Error('Dedicated property cloud is not configured');
  if(!/^\/(health|login|snapshot|operations|fiscal\/status|fiscal\/test-status)$/.test(path))throw Error('Invalid endpoint');
  const url=ORIGIN+'/api/mobile'+path,headers={'Content-Type':'application/json',Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{})};
  let status,body;

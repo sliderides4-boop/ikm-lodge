@@ -1,3 +1,7 @@
+# Independent hospitality management edition
+
+This is a separate unbranded UI pilot. Android application ID is zw.co.hospitalitymanagement.pilot; the original Lodge Management pilot and its records are not replaced. Default build is fictional demo only: no Echoes Lodge URL, cloud or fiscal credentials. Cloud operation and FDMS test code remain available for a separately provisioned property, after setting the exact dedicated HTTPS API origin as VITE_PROPERTY_ORIGIN at build time, reviewing CSP, migrations, credentials and permissions, and passing two-device recovery acceptance. Do not deploy the generic edition against another property's backend. Tax receipts remain explicitly non-fiscal until approval and validation.
+
 # Lodge Management Android pilot 0.1.0
 Unbranded, separate Android application, with the website's forest green, cream and muted gold design. It preserves the existing guest booking website and Supabase property database. No live data migration or deployment is required to explore the offline fictional demo.
 ## Client workflow

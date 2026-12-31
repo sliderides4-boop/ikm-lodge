@@ -1,7 +1,7 @@
-name: Lodge Android pilot
+name: Hospitality Android pilot
 on:
   push:
-    branches: [feature/lodge-android-pilot]
+    branches: [feature/hospitality-neutral-ui]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,11 +30,11 @@ jobs:
         run: bash gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: Lodge-Management-0.1.0-pilot-APK
+          name: Hospitality-Management-0.1.1-pilot-APK
           path: mobile/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Lodge-Mobile-UI-previews
+          name: Hospitality-Mobile-UI-previews
           path: mobile/test-results/*.png
           if-no-files-found: error
