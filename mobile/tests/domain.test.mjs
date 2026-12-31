@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {applyLocal,op,report,demoSeed,harareDate,cents,replay} from '../src/domain.js';
-import {newVault,saveVault,openVault,offlineValid} from '../src/storage.js';
+import {newVault,saveVault,openVault,offlineValid,recoverVault,hasVault} from '../src/storage.js';
 import {syncQueue} from '../src/api.js';
 const s=demoSeed('owner'),b=s.bookings[0],stock=s.stock[0];
 test('invoice stock deduction, rollback, replay and payment identity',()=>{
@@ -43,4 +43,27 @@ test('same-name cashiers are reported independently and cashier demo receipts ar
  const source=demoSeed('owner'),d=new Date().toISOString(),a={id:'x',invoice_id:'unallocated',cashier:'Alex',actor:'one',amount_cents:100,created_at:d},b={...a,id:'y',actor:'two',amount_cents:200};
  const state={...source,receipts:[a,b]},r=report(state,harareDate(),harareDate());assert.equal(r.byCashier.one.cents,100);assert.equal(r.byCashier.two.cents,200);
  assert.equal(report({...state,actor:{id:'one',role:'cashier'}},harareDate(),harareDate()).received,100);
+});
+
+test('existing encrypted pending queue rekeys only after old unlock plus matching authorized identity',async()=>{
+ const map=new Map(),storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v)};
+ const email='reset-fixture@example.test', old='Old-Fictional-Password123', next='New-Fictional-Password123';
+ const base={...s,actor:{...s.actor,id:'fixture-owner',property_id:'fixture-hotel'}};
+ const event=op('stock_receive',{stock_id:stock.id,qty:1});
+ const original={demo:false,base,queue:[event],lastAuthorizedAt:1};
+ const oldVault=await newVault(email,old);await saveVault(oldVault,original,storage);
+ const bytes=map.get(oldVault.name);
+ assert.equal(await hasVault(email,storage),true);
+ await assert.rejects(recoverVault(email,'wrong-password',next,base,base.actor,storage),/Could not unlock/);
+ assert.equal(map.get(oldVault.name),bytes);
+ await assert.rejects(recoverVault(email,old,next,{...base,actor:{...base.actor,property_id:'other'}},base.actor,storage),/Account mismatch/);
+ assert.equal(map.get(oldVault.name),bytes);
+ // Failed local write leaves the old envelope intact.
+ const fail={getItem:storage.getItem,setItem:()=>{throw Error('Storage full')}};
+ await assert.rejects(recoverVault(email,old,next,base,base.actor,fail),/Storage full/);
+ assert.equal(map.get(oldVault.name),bytes);
+ const recovered=await recoverVault(email,old,next,base,base.actor,storage);
+ assert.deepEqual(recovered.value.queue,[event]);assert.notEqual(map.get(oldVault.name),bytes);
+ await assert.rejects(openVault(email,old,storage),/Could not unlock/);
+ assert.deepEqual((await openVault(email,next,storage)).data.queue,[event]);
 });

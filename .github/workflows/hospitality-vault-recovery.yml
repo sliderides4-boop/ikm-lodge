@@ -1,0 +1,30 @@
+name: Hospitality vault recovery QA
+on:
+  push:
+    branches: [feature/hospitality-vault-recovery]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+            hospitality-cloud/package-lock.json
+      - run: npm ci --prefix mobile && npm ci --prefix hospitality-cloud
+      - run: npm test --prefix hospitality-cloud && npm test --prefix mobile
+      - working-directory: mobile
+        run: npx playwright install --with-deps chromium
+      - working-directory: mobile
+        run: npm run build && node tests/browser-flow.mjs
+      - working-directory: mobile
+        env:
+          VITE_PROPERTY_ORIGIN: https://hospitality.test
+        run: npm run build && node tests/accounts-flow.mjs

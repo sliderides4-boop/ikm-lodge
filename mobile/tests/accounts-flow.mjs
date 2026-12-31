@@ -2,7 +2,7 @@ import {chromium} from 'playwright';import assert from 'node:assert/strict';impo
 import {createHandler} from '../../hospitality-cloud/worker.mjs';import {fixtures} from '../../hospitality-cloud/test-support.mjs';
 const {env,provider}=fixtures(),handler=createHandler({providerFactory:()=>provider});
 const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','preview','--host','127.0.0.1','--port','4178','--strictPort'],{stdio:'ignore'});
-const pass='Fictional-Password123';
+const pass='Fictional-Password123', resetPass='New-Fictional-Password456';
 try{
  for(let i=0;i<50;i++){try{if((await fetch('http://127.0.0.1:4178')).ok)break}catch{}await new Promise(r=>setTimeout(r,100))}
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']});
@@ -14,8 +14,22 @@ try{
  await a.getByRole('button',{name:'More',exact:true}).click();await a.getByRole('button',{name:/Staff access/}).click();await a.getByLabel('Receptionist email').fill('cashier@example.test');await a.getByRole('button',{name:'Generate invitation'}).click();await a.locator('.invite-code').waitFor();const invite=await a.locator('.invite-code').innerText();await a.screenshot({path:'test-results/account-staff.png',fullPage:false});
  const B=await phone(),b=B.page;await signup(b,'cashier@example.test');await b.getByRole('button',{name:'Join as cashier'}).click();await b.getByLabel('Your display name').fill('Test Cashier');await b.getByLabel('Invitation code').fill(invite);await b.getByRole('button',{name:'Join property'}).click();await b.getByText('Fictional Hotel',{exact:true}).waitFor();
  await B.context.setOffline(true);await b.getByRole('button',{name:'Sales',exact:true}).click();await b.getByRole('button',{name:'Invoice',exact:true}).click();await b.getByLabel('Customer name').fill('Offline Guest');await b.getByLabel('Bottled water quantity').fill('2');await b.getByRole('button',{name:'Issue invoice'}).click();await b.getByRole('heading',{name:'Offline Guest'}).waitFor();await b.getByRole('button',{name:'Record payment'}).click();await b.getByRole('button',{name:'Record received payment'}).click();await b.locator('.syncbar').filter({hasText:/2 pending/}).waitFor();
- await B.context.setOffline(false);await b.locator('.syncbar').filter({hasText:/Cloud connected/}).waitFor({timeout:20000}).catch(async e=>{console.log('Fictional cashier sync status:',await b.locator('.syncbar').innerText(),await b.getByRole('alert').allTextContents());throw e});await b.getByText('$4.00 received').waitFor();
+ // Simulate resetting the provider password while the used cashier phone has an unsent invoice and receipt.
+ const vaultBytes=()=>b.evaluate(()=>Object.entries(localStorage).find(([key])=>key.startsWith('hospitality-cloud-cache-v2-'))?.[1]);
+ const originalVault=await vaultBytes();assert.ok(originalVault);
+ const before=env.DB.db.prepare("SELECT COUNT(*) AS count FROM operations WHERE kind='receipt_record'").get().count;assert.equal(before,0);
+ await b.getByRole('button',{name:'Sign out',exact:true}).first().click();
+ provider.users.get('cashier@example.test').password=resetPass;
+ await B.context.setOffline(false);
+ async function loginReset(){await b.getByLabel('Email address').fill('cashier@example.test');await b.getByLabel('Password',{exact:true}).fill(resetPass);await b.locator('form').getByRole('button',{name:'Sign in',exact:true}).click();await b.getByRole('heading',{name:'Unlock existing workspace'}).waitFor()}
+ await loginReset();assert.equal(await vaultBytes(),originalVault);
+ await b.getByRole('button',{name:'Cancel and preserve data'}).click();assert.equal(await vaultBytes(),originalVault);
+ await loginReset();await b.getByLabel('Previous workspace password').fill('Deliberately-wrong-password');await b.getByRole('button',{name:'Recover saved workspace'}).click();await b.getByRole('alert').filter({hasText:/Could not unlock/}).waitFor();assert.equal(await vaultBytes(),originalVault);
+ await b.getByLabel('Previous workspace password').fill(pass);await b.getByRole('button',{name:'Recover saved workspace'}).click();await b.getByText('Fictional Hotel',{exact:true}).waitFor();
+ assert.notEqual(await vaultBytes(),originalVault);
+ await b.getByRole('button',{name:'Sales',exact:true}).click();
+ await b.locator('.syncbar').filter({hasText:/Cloud connected/}).waitFor({timeout:20000}).catch(async e=>{console.log('Fictional cashier sync status:',await b.locator('.syncbar').innerText(),await b.getByRole('alert').allTextContents());throw e});await b.getByText('$4.00 received').waitFor();
  await a.getByRole('button',{name:'Sync',exact:true}).click();await a.getByRole('button',{name:'Overview',exact:true}).click();await a.locator('.balance-value').getByText('$4.00',{exact:true}).waitFor({timeout:15000});
  await a.screenshot({path:'test-results/account-owner-synced.png',fullPage:false});await b.getByRole('button',{name:'More',exact:true}).click();assert.equal(await b.getByRole('button',{name:/Staff access/}).count(),0);assert.equal(await b.getByRole('button',{name:/Fiscalization/}).count(),0);
- await b.getByRole('button',{name:'Sign out',exact:true}).first().click();await b.getByLabel('Email address').fill('cashier@example.test');await b.getByLabel('Password',{exact:true}).fill(pass);await b.locator('form').getByRole('button',{name:'Sign in',exact:true}).click();await b.getByText('Fictional Hotel',{exact:true}).waitFor();await b.getByRole('button',{name:'Sales',exact:true}).click();await b.getByText('$4.00 received').waitFor();assert.deepEqual(errors,[]);await browser.close();console.log('PASS: two independent phone browser contexts, fictional verified signup/login, owner invite, cashier offline invoice/payment, cross-device owner synchronization once, role restrictions, sign-out/re-login.');
+ await b.getByRole('button',{name:'Sign out',exact:true}).first().click();await b.getByLabel('Email address').fill('cashier@example.test');await b.getByLabel('Password',{exact:true}).fill(resetPass);await b.locator('form').getByRole('button',{name:'Sign in',exact:true}).click();await b.getByText('Fictional Hotel',{exact:true}).waitFor();await b.getByRole('button',{name:'Sales',exact:true}).click();await b.getByText('$4.00 received').waitFor();assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS count FROM operations WHERE kind='receipt_record'").get().count,1);assert.deepEqual(errors,[]);await browser.close();console.log('PASS: two independent phone browser contexts, fictional verified signup/login, owner invite, cashier offline invoice/payment, cross-device owner synchronization once after password reset and prior vault preservation, role restrictions, sign-out/re-login.');
 }finally{server.kill()}
