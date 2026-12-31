@@ -3,11 +3,6 @@ on:
   push:
     branches: [feature/hospitality-cloud-accounts]
   workflow_dispatch:
-    inputs:
-      property_origin:
-        description: 'Exact authorized HTTPS hospitality Worker origin (blank builds preview-only APK)'
-        type: string
-        required: false
 permissions:
   contents: read
 jobs:
@@ -39,7 +34,7 @@ jobs:
         run: npm run build && node tests/accounts-flow.mjs
       - working-directory: mobile
         env:
-          VITE_PROPERTY_ORIGIN: ${{ inputs.property_origin }}
+          VITE_PROPERTY_ORIGIN: https://hospitality-management.mobp255.workers.dev
         run: npm run build && npx cap add android && node prepare.mjs
       - working-directory: mobile/android
         run: |
@@ -54,7 +49,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: Hospitality-Management-0.2.0-account-pilot-APK
+          name: Hospitality-Management-0.2.1-connected-pilot-APK
           path: mobile/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
