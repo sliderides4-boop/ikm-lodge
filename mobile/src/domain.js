@@ -79,9 +79,9 @@ export function applyLocal(source,event,actor=source.actor,pending=true){
 }
 export function replay(base,queue){let state=structuredClone(base);let conflict=null;for(const event of queue){try{state=applyLocal(state,event,base.actor)}catch(e){conflict={id:event.id,reason:e.message};break}}return {state,conflict}}
 export function report(state,from,to){
- const receipts=state.receipts.filter(r=>{const d=harareDate(r.captured_at||r.created_at);return d>=from&&d<=to});
+ const receipts=state.receipts.filter(r=>{const d=harareDate(r.captured_at||r.created_at);return d>=from&&d<=to&&(state.actor.role==='owner'||r.actor===state.actor.id)});
  const byCashier={},byRoom={};let received=0,pending=0;
- for(const r of receipts){if(r.pending){pending+=r.amount_cents;continue}received+=r.amount_cents;byCashier[r.cashier]??={cents:0,count:0};byCashier[r.cashier].cents+=r.amount_cents;byCashier[r.cashier].count++;const i=state.invoices.find(i=>i.id===r.invoice_id),b=state.bookings.find(b=>b.request_id===i?.booking_request_id);const label=b?.room_name||'Retail / services';byRoom[label]=(byRoom[label]||0)+r.amount_cents}
+ for(const r of receipts){if(r.pending){pending+=r.amount_cents;continue}received+=r.amount_cents;byCashier[r.actor]??={name:r.cashier,cents:0,count:0};byCashier[r.actor].cents+=r.amount_cents;byCashier[r.actor].count++;const i=state.invoices.find(i=>i.id===r.invoice_id),b=state.bookings.find(b=>b.request_id===i?.booking_request_id);const room=b&&state.rooms.find(room=>room.id===b.room_id);const label=b?(room?room.number+' · '+room.name:b.room_name+' · '+b.room_id.slice(0,8)):'Retail / services';byRoom[label]=(byRoom[label]||0)+r.amount_cents}
  const outstanding=state.invoices.reduce((n,i)=>n+i.total_cents-i.paid_cents,0);
  return {received,pending,byCashier,byRoom,outstanding,low:state.stock.filter(s=>s.qty<=s.min_qty),occupancy:state.rooms.filter(r=>state.bookings.some(b=>b.room_id===r.id&&b.status==='checked_in')).length};
 }

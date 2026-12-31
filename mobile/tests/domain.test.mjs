@@ -38,3 +38,9 @@ test('sync retries stable IDs after response loss, preserves queue on failure an
  assert.equal(n,2);assert.equal(good.queue.length,0);assert.equal(writes[0][0].stock[0].qty,49);
 });
 test('integer-safe amounts',()=>{assert.equal(cents('19.09'),1909);assert.throws(()=>cents('1.234'));assert.throws(()=>cents('-2'))});
+
+test('same-name cashiers are reported independently and cashier demo receipts are scoped',()=>{
+ const source=demoSeed('owner'),d=new Date().toISOString(),a={id:'x',invoice_id:'unallocated',cashier:'Alex',actor:'one',amount_cents:100,created_at:d},b={...a,id:'y',actor:'two',amount_cents:200};
+ const state={...source,receipts:[a,b]},r=report(state,harareDate(),harareDate());assert.equal(r.byCashier.one.cents,100);assert.equal(r.byCashier.two.cents,200);
+ assert.equal(report({...state,actor:{id:'one',role:'cashier'}},harareDate(),harareDate()).received,100);
+});
