@@ -5,7 +5,7 @@ const b64=bytes=>btoa(Array.from(new Uint8Array(bytes),v=>String.fromCharCode(v)
 const un64=s=>Uint8Array.from(atob(s),v=>v.charCodeAt(0));
 export const DEMO_KEY='hospitality-demo-v1';
 const normalize=email=>email.trim().toLowerCase();
-export async function accountKey(email){const h=await crypto.subtle.digest('SHA-256',enc.encode(normalize(email)));return 'hospitality-cache-v1-'+Array.from(new Uint8Array(h),n=>n.toString(16).padStart(2,'0')).join('')}
+export async function accountKey(email){const h=await crypto.subtle.digest('SHA-256',enc.encode(normalize(email)));return 'hospitality-cloud-cache-v2-'+Array.from(new Uint8Array(h),n=>n.toString(16).padStart(2,'0')).join('')}
 export async function derive(password,salt){const raw=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 export async function openVault(email,password,storage=localStorage){const name=await accountKey(email);const token=storage.getItem(name);if(!token)return null;
  const pack=JSON.parse(token),salt=un64(pack.salt),key=await derive(password,salt);

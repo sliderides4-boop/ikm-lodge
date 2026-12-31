@@ -1,0 +1,9 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+export function memoryDB(){const db=new DatabaseSync(':memory:');db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+ function exec(q,args){const statement=db.prepare(q);if(/\bRETURNING\b/i.test(q)){const results=statement.all(...args);return {results,meta:{changes:db.prepare('SELECT changes() changes').get().changes}}}if(/^\s*SELECT\b/i.test(q)){return {results:statement.all(...args),meta:{changes:0}}}const r=statement.run(...args);return {results:[],meta:{changes:r.changes}}}
+ const prepare=q=>({bind:(...args)=>({first:async()=>exec(q,args).results[0]||null,all:async()=>exec(q,args),run:async()=>exec(q,args),execute:()=>exec(q,args)})});
+ return {db,prepare,batch:async statements=>{db.exec('BEGIN IMMEDIATE');try{const results=statements.map(s=>s.execute());db.exec('COMMIT');return results}catch(e){db.exec('ROLLBACK');throw e}}}
+}
+export function fictionalProvider(){const users=new Map(),calls=[];return {users,calls,async register(email,password){calls.push(['register',email]);if(!users.has(email))users.set(email,{uid:'fixture-'+crypto.randomUUID(),password,verified:false})},async login(email,password){const u=users.get(email);if(!u||u.password!==password)throw Object.assign(Error('Invalid credentials'),{status:401});if(!u.verified)throw Object.assign(Error('Verify email first'),{status:403});return {uid:u.uid,email}},async resend(email,password){calls.push(['resend',email]);if(users.get(email)?.password!==password)throw Object.assign(Error('Invalid credentials'),{status:401})},async reset(email){calls.push(['reset',email])}}}
+export function fixtures(){const provider=fictionalProvider();const DB=memoryDB();const env={DB,FIREBASE_API_KEY:'fictional-test-only',RATE_LIMIT_SALT:'fictional-test-salt-never-for-deploy-123',ACCOUNTS_ENABLED:'true',APP_ORIGIN:'http://127.0.0.1:4178'};return {env,provider}}

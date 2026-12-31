@@ -1,0 +1,11 @@
+name = "hospitality-management"
+main = "worker.mjs"
+compatibility_date = "2026-12-31"
+workers_dev = true
+[vars]
+ACCOUNTS_ENABLED = "false"
+# APP_ORIGIN is only required for a separately hosted browser frontend.
+[[d1_databases]]
+binding = "DB"
+database_name = "hospitality-management-db"
+database_id = "REPLACE_WITH_NEW_DEDICATED_DATABASE_ID"
