@@ -1,0 +1,24 @@
+import {chromium} from 'playwright';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdir} from 'node:fs/promises';
+const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','preview','--host','127.0.0.1','--port','4178','--strictPort'],{stdio:'ignore'});
+try{
+ for(let i=0;i<50;i++){try{if((await fetch('http://127.0.0.1:4178')).ok)break}catch{}await new Promise(r=>setTimeout(r,100))}
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+ const context=await browser.newContext({viewport:{width:360,height:800},isMobile:true,hasTouch:true,acceptDownloads:true});
+ const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('http://127.0.0.1:4178');await page.getByRole('button',{name:'Owner demo'}).click();await page.getByRole('heading',{name:/Good to see you/}).waitFor();
+ await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/overview.png',fullPage:true});
+ await context.setOffline(true);
+ await page.getByRole('button',{name:'Rooms',exact:true}).click();await page.getByRole('button',{name:'Room',exact:true}).click();
+ await page.getByLabel('Room number').fill('201');await page.getByLabel('Room name').fill('New Garden Room');await page.getByLabel('Description').fill('Example quiet room');await page.getByLabel('Beds').fill('Queen');await page.getByLabel('Nightly rate (USD)').fill('72');await page.getByLabel('Make visible for guest bookings').check();await page.getByRole('button',{name:'Save room'}).click();await page.getByRole('heading',{name:'New Garden Room'}).waitFor();
+ await page.getByRole('button',{name:'Stock',exact:true}).click();await page.getByRole('button',{name:'Item',exact:true}).click();await page.getByLabel('SKU').fill('TEST-COFFEE');await page.getByLabel('Item name').fill('Coffee');await page.getByLabel('Unit selling price (USD)').fill('3.50');await page.getByRole('button',{name:'Add item'}).click();
+ const coffee=page.locator('.stock').filter({hasText:'Coffee'});await coffee.getByRole('button',{name:'Receive stock'}).click();await page.getByLabel('Quantity',{exact:true}).fill('5');await page.getByRole('button',{name:'Confirm movement'}).click();await coffee.getByText('5',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Sales',exact:true}).click();await page.getByRole('button',{name:'Invoice',exact:true}).click();await page.getByLabel('Customer name').fill('Fictional Guest');await page.getByLabel('Coffee quantity').fill('2');await page.getByRole('button',{name:'Issue invoice'}).click();await page.getByRole('heading',{name:'Fictional Guest'}).waitFor();
+ await page.getByRole('button',{name:'Record payment'}).click();await page.getByLabel('Amount received (USD)').fill('2.00');await page.getByRole('button',{name:'Record received payment'}).click();await page.getByText('$2.00 received').waitFor();
+ await page.getByRole('button',{name:'Record payment'}).click();await page.getByRole('button',{name:'Record received payment'}).click();await page.locator('.ledger .pill').filter({hasText:'Paid'}).waitFor();await page.screenshot({path:'test-results/invoice.png',fullPage:true});
+ const download=page.waitForEvent('download');await page.getByRole('button',{name:'PDF',exact:true}).click();assert.match((await download).suggestedFilename(),/INV-.*\.pdf/);
+ await page.getByRole('button',{name:'More',exact:true}).click();await page.getByRole('button',{name:/Performance reports/}).click();await page.getByText('Owner',{exact:true}).waitFor();await page.getByText('Retail / services').waitFor();await page.screenshot({path:'test-results/reports.png',fullPage:true});
+ await page.getByRole('button',{name:'Back'}).click();await page.getByRole('button',{name:/Fiscalization/}).click();await page.getByRole('button',{name:'Prepare sandbox review'}).click();await page.getByText('Awaiting device',{exact:true}).waitFor();
+ await context.setOffline(false);await page.reload();await page.getByRole('button',{name:'Cashier demo'}).click();await page.getByRole('button',{name:'Stock',exact:true}).click();await coffee.getByText('3',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Item',exact:true}).count(),0);assert.equal(await coffee.getByRole('button',{name:'Receive stock'}).count(),0);
+ await page.getByRole('button',{name:'More',exact:true}).click();assert.equal(await page.getByRole('button',{name:/Fiscalization/}).count(),0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.deepEqual(errors,[]);await browser.close();console.log('PASS mobile browser: offline room, stock, retail invoice, partial/final receipt, PDF, reports, fiscal practice, reload and cashier permissions at 360px.');
+}finally{server.kill()}

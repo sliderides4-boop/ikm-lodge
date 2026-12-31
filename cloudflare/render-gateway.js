@@ -1,6 +1,6 @@
 // Cloudflare hosts React static assets; Render hosts the Python API.
 // Only use the Render hostname supplied by the configured account.
-const limitedPaths = new Set(['/api/bookings','/api/lookup','/api/admin/login','/api/assistant','/api/customer/signup','/api/customer/login','/api/customer/session','/api/customer/recover','/api/customer/claim','/api/customer/bookings','/api/customer/logout','/api/customer/password','/api/customer/google/start','/api/customer/google/exchange']);
+const limitedPaths = new Set(['/api/bookings','/api/lookup','/api/admin/login','/api/assistant','/api/customer/signup','/api/customer/login','/api/customer/session','/api/customer/recover','/api/customer/claim','/api/customer/bookings','/api/customer/logout','/api/customer/password','/api/customer/google/start','/api/customer/google/exchange','/api/mobile/login','/api/mobile/fiscal/test-status']);
 function json(status, detail) {return Response.json({detail},{status,headers:{'Cache-Control':'no-store'}})}
 export default {
  async fetch(request,env) {

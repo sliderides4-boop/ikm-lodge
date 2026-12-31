@@ -1,0 +1,40 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {applyLocal,op,report,demoSeed,harareDate,cents,replay} from '../src/domain.js';
+import {newVault,saveVault,openVault,offlineValid} from '../src/storage.js';
+import {syncQueue} from '../src/api.js';
+const s=demoSeed('owner'),b=s.bookings[0],stock=s.stock[0];
+test('invoice stock deduction, rollback, replay and payment identity',()=>{
+ const e=op('invoice_issue',{booking_request_id:b.request_id,customer:'',items:[{stock_id:stock.id,qty:2,unit_cents:stock.price_cents}],expected_total_cents:b.total_cents+2*stock.price_cents});
+ const a=applyLocal(s,e,s.actor,false);assert.equal(a.stock[0].qty,46);assert.equal(s.stock[0].qty,48);
+ assert.deepEqual(applyLocal(a,e),a);
+ assert.throws(()=>applyLocal(s,{...e,data:{...e.data,expected_total_cents:1}}),/review/);
+ const r=op('receipt_record',{invoice_id:e.id,amount_cents:2000,method:'cash',payment_ref:''});const p=applyLocal(a,r,a.actor,false);assert.equal(p.invoices[0].paid_cents,2000);assert.equal(applyLocal(p,r).receipts.length,1);
+ assert.throws(()=>applyLocal(p,op('receipt_record',{...r.data,amount_cents:999999})),/exceeds/);
+ assert.throws(()=>applyLocal(p,op('receipt_record',{...r.data,method:'mobile'})),/reference/);
+ const q=op('receipt_record',{...r.data,amount_cents:a.invoices[0].total_cents-2000});const done=applyLocal(p,q,p.actor,false);
+ assert.equal(done.bookings[0].payment_status,'paid');assert.equal(report(done,harareDate(),harareDate()).received,a.invoices[0].total_cents);
+ assert.equal(applyLocal(done,op('fiscal_prepare',{invoice_id:e.id})).fiscal[0].state,'awaiting_test_device')
+});
+test('cashier role refuses owner writes; provisional receipt totals separate',()=>{
+ const c=demoSeed('cashier');assert.throws(()=>applyLocal(c,op('room_add',{})),/Owner/);
+ const inv=op('invoice_issue',{booking_request_id:c.bookings[0].request_id,customer:'',items:[],expected_total_cents:c.bookings[0].total_cents});
+ const receipt=op('receipt_record',{invoice_id:inv.id,amount_cents:100,method:'cash',payment_ref:''});
+ const a=replay(c,[inv,receipt]);assert.equal(a.state.receipts[0].pending,true);assert.equal(report(a.state,harareDate(),harareDate()).pending,100);assert.equal(report(a.state,harareDate(),harareDate()).received,0);
+});
+test('encrypted offline vault keeps account data and rejects password mismatch',async()=>{
+ const map=new Map();const storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v)};
+ const v=await newVault('staff@example.test','Testing-Secret-2026');const value={base:s,queue:[],lastAuthorizedAt:Date.now()};
+ await saveVault(v,value,storage);assert.ok(![...map.values()][0].includes('Sample Guest'));assert.ok(![...map.values()][0].includes('Testing-Secret'));
+ assert.deepEqual((await openVault('staff@example.test','Testing-Secret-2026',storage)).data,value);
+ await assert.rejects(openVault('staff@example.test','wrong-password',storage),/Could not unlock/);assert.equal(await openVault('other@example.test','Testing-Secret-2026',storage),null);
+ assert.equal(offlineValid(value),true);assert.equal(offlineValid(value,value.lastAuthorizedAt+86400001),false);
+});
+test('sync retries stable IDs after response loss, preserves queue on failure and removes only after snapshot persisted',async()=>{
+ const event=op('stock_receive',{stock_id:stock.id,qty:1});const accepted=applyLocal(s,event,s.actor,false);let n=0;
+ const fetcher=async(path,{data}={})=>{if(path==='/operations'){assert.equal(data.id,event.id);n++;return {ok:true}}throw Object.assign(Error('Network lost'),{status:0})};
+ const persist=async()=>{throw Error('must not persist without snapshot')};
+ const failed=await syncQueue({base:s,queue:[event],token:'test',fetcher,persist});assert.equal(failed.queue.length,1);
+ const writes=[];const good=await syncQueue({base:s,queue:failed.queue,token:'test',fetcher:async(path,{data}={})=>{if(path==='/operations'){assert.equal(data.id,event.id);n++;return {ok:true}}return accepted},persist:async(base,q)=>writes.push([base,q])});
+ assert.equal(n,2);assert.equal(good.queue.length,0);assert.equal(writes[0][0].stock[0].qty,49);
+});
+test('integer-safe amounts',()=>{assert.equal(cents('19.09'),1909);assert.throws(()=>cents('1.234'));assert.throws(()=>cents('-2'))});

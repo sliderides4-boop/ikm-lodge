@@ -415,7 +415,7 @@ async def protection(request,call_next):
             return JSONResponse({"detail":"Gateway authorization required"},403)
     # Worker binding is optional in local mode; require production limiters.
     env=request.scope.get("env")
-    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant","/api/customer/signup","/api/customer/login","/api/customer/session","/api/customer/recover","/api/customer/claim","/api/customer/bookings","/api/customer/logout","/api/customer/password","/api/customer/google/start","/api/customer/google/exchange"):
+    if env is not None and request.method=="POST" and request.url.path in ("/api/bookings","/api/lookup","/api/admin/login","/api/assistant","/api/customer/signup","/api/customer/login","/api/customer/session","/api/customer/recover","/api/customer/claim","/api/customer/bookings","/api/customer/logout","/api/customer/password","/api/customer/google/start","/api/customer/google/exchange","/api/mobile/login","/api/mobile/fiscal/test-status"):
         try:
             from js import JSON
             ip=request.headers.get("cf-connecting-ip","unknown")
@@ -646,3 +646,7 @@ try:
     from workers import asgi
     Default=asgi.entrypoint(app)
 except ImportError: pass
+
+# Mobile operations are separate from guest and legacy staff portals.
+from .mobile_api import router as mobile_router
+app.include_router(mobile_router)
