@@ -12,3 +12,42 @@ test('owner receives cashier payment once; replay mismatch rejects, conflicting 
  const s=await f.call('/snapshot',{token:a.token,method:'GET'});assert.equal(s.data.receipts.length,1);assert.equal(s.data.receipts[0].amount_cents,5000);assert.equal(s.data.invoices[0].paid_cents,5000);assert.equal(s.data.bookings[0].payment_status,'paid');assert.equal((await f.call('/fiscal/test-status',{token:a.token})).status,503);assert.equal(f.env.DB.db.prepare('SELECT count(*) n FROM operations WHERE next_state IS NOT NULL').get().n,0)});
 test('verify reset/resend and rate throttle; disabled config fails closed',async()=>{const f=setup();const email='verify@example.test';await f.call('/register',{data:{email,password:PASS}});assert.equal((await f.call('/resend',{data:{email,password:PASS}})).status,200);assert.equal((await f.call('/reset',{data:{email}})).status,200);assert.deepEqual(f.provider.calls.map(x=>x[0]),['register','resend','reset']);for(let i=0;i<3;i++)await f.call('/reset',{data:{email}});assert.equal((await f.call('/reset',{data:{email}})).status,429);f.env.ACCOUNTS_ENABLED='false';assert.equal((await f.call('/health',{method:'GET'})).data.enabled,false);assert.equal((await f.call('/register',{data:{email,password:PASS}})).status,503)});
 test('Firebase adapter uses verification email and verified account lookup, no REST credential leakage',async()=>{const calls=[];let verified=false;const fetcher=async(url,opt)=>{assert.match(url,/^https:\/\/identitytoolkit\.googleapis\.com\/v1\/accounts:/);const action=url.split('accounts:')[1].split('?')[0],data=JSON.parse(opt.body);calls.push(action);const payload=action==='lookup'?{users:[{localId:'uid',email:'test@example.test',emailVerified:verified}]}:{localId:'uid',idToken:'fixture-token'};return new Response(JSON.stringify(payload),{status:200})};const p=firebaseProvider({FIREBASE_API_KEY:'fixture'},fetcher);await p.register('test@example.test',PASS);assert.deepEqual(calls,['signUp','sendOobCode']);await assert.rejects(p.login('test@example.test',PASS),e=>e.status===403);verified=true;assert.deepEqual(await p.login('test@example.test',PASS),{uid:'uid',email:'test@example.test'});await p.reset('test@example.test');assert.equal(calls.at(-1),'sendOobCode')});
+test('Firebase configuration, transport, and malformed responses fail closed without leaking provider data',async()=>{
+ const error=(code,status=400)=>new Response(JSON.stringify({error:{message:code+' : private diagnostic'}}),{status});
+ for(const code of ['OPERATION_NOT_ALLOWED','API_KEY_SERVICE_BLOCKED','API_KEY_INVALID','UNKNOWN_PROVIDER_ERROR']){
+  const p=firebaseProvider({FIREBASE_API_KEY:'fixture'},async()=>error(code));
+  for(const invoke of [()=>p.register('test@example.test',PASS),()=>p.reset('test@example.test'),()=>p.login('test@example.test',PASS),()=>p.resend('test@example.test',PASS)]){
+   await assert.rejects(invoke(),e=>e.status===503&&!e.message.includes(code)&&!e.message.includes('private'));
+  }
+ }
+ for(const fetcher of [async()=>{throw new Error('private transport')},async()=>new Response('not JSON',{status:502}),async()=>new Response('null',{status:200})]){
+  const p=firebaseProvider({FIREBASE_API_KEY:'fixture'},fetcher);
+  await assert.rejects(p.register('test@example.test',PASS),e=>e.status===503);
+ }
+ const p=firebaseProvider({FIREBASE_API_KEY:'fixture'},async()=>error('TOO_MANY_ATTEMPTS_TRY_LATER'));
+ await assert.rejects(p.reset('test@example.test'),e=>e.status===429);
+});
+test('only known duplicate or unknown reset is suppressed; verification failures stay visible',async()=>{
+ let calls=[];
+ const make=code=>firebaseProvider({FIREBASE_API_KEY:'fixture'},async(url,opt)=>{
+  calls.push([url.split('accounts:')[1].split('?')[0],JSON.parse(opt.body).requestType]);
+  return new Response(JSON.stringify({error:{message:code}}),{status:400});
+ });
+ await make('EMAIL_EXISTS').register('test@example.test',PASS);
+ assert.deepEqual(calls,[['signUp',undefined]]);
+ await make('EMAIL_NOT_FOUND').reset('test@example.test');
+ await assert.rejects(make('EMAIL_NOT_FOUND').register('test@example.test',PASS),e=>e.status===503);
+ await assert.rejects(make('INVALID_LOGIN_CREDENTIALS').login('test@example.test',PASS),e=>e.status===401);
+ await assert.rejects(make('WEAK_PASSWORD').register('test@example.test',PASS),e=>e.status===400);
+ const p=firebaseProvider({FIREBASE_API_KEY:'fixture'},async(url)=>url.includes('sendOobCode')?new Response(JSON.stringify({error:{message:'OPERATION_NOT_ALLOWED'}}),{status:400}):new Response(JSON.stringify({idToken:'token'})));
+ await assert.rejects(p.register('test@example.test',PASS),e=>e.status===503);
+ await assert.rejects(p.resend('test@example.test',PASS),e=>e.status===503);
+});
+test('pilot restricts all authentication routes to the configured email',async()=>{
+ const f=setup();f.env.PILOT_ALLOWED_EMAIL='pilot@example.test';
+ for(const path of ['/register','/login','/reset','/resend']){
+  assert.equal((await f.call(path,{data:{email:'other@example.test',password:PASS}})).status,403);
+ }
+ assert.equal(f.provider.calls.length,0);
+ assert.equal((await f.call('/register',{data:{email:'pilot@example.test',password:PASS}})).status,202);
+});

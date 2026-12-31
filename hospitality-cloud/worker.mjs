@@ -16,11 +16,33 @@ async function body(req){require(req.headers.get('Content-Type')?.includes('appl
 function credentials(d){const email=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(email)&&typeof d.password==='string'&&d.password.length>=8&&d.password.length<=128,400,'Enter a valid email and password (8–128 characters)');return {email,password:d.password}}
 function named(d){return require(trim(d.name,100),400,'Enter a valid display name')}
 function authError(){return new HttpError(401,'Unable to sign in with those credentials')}
-export function firebaseProvider(env,fetcher=fetch){const call=async(action,payload)=>{require(env.FIREBASE_API_KEY,503,'Authentication is not configured');const r=await fetcher('https://identitytoolkit.googleapis.com/v1/accounts:'+action+'?key='+encodeURIComponent(env.FIREBASE_API_KEY),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error'});let data;try{data=await r.json()}catch{throw new HttpError(503,'Authentication unavailable')}if(!r.ok){if(r.status===429||r.status>=500)throw new HttpError(503,'Authentication temporarily unavailable');const e=data?.error?.message||'';if(e.includes('TOO_MANY_ATTEMPTS'))throw new HttpError(429,'Too many attempts. Try again later.');throw authError()}return data};
- return {async register(email,password){let data;try{data=await call('signUp',{email,password,returnSecureToken:true})}catch(e){if(e.status===401)return;throw e}await call('sendOobCode',{requestType:'VERIFY_EMAIL',idToken:data.idToken})},
- async login(email,password){const s=await call('signInWithPassword',{email,password,returnSecureToken:true});const x=await call('lookup',{idToken:s.idToken});const u=x.users?.[0];require(u?.localId===s.localId&&u.email?.toLowerCase()===email&&!u.disabled,401,'Unable to sign in');require(u.emailVerified===true,403,'Verify your email, then sign in again. Use Resend verification if needed.');return {uid:u.localId,email:u.email.toLowerCase()}},
- async resend(email,password){const s=await call('signInWithPassword',{email,password,returnSecureToken:true});await call('sendOobCode',{requestType:'VERIFY_EMAIL',idToken:s.idToken})},
- async reset(email){try{await call('sendOobCode',{requestType:'PASSWORD_RESET',email})}catch(e){if(e.status!==401)throw e}}};
+class ProviderError extends HttpError{constructor(status,message,code){super(status,message);this.code=code}}
+const credentialCodes=new Set(['INVALID_LOGIN_CREDENTIALS','EMAIL_NOT_FOUND','INVALID_PASSWORD','USER_DISABLED','INVALID_ID_TOKEN','TOKEN_EXPIRED','USER_NOT_FOUND']);
+const inputCodes=new Set(['INVALID_EMAIL','WEAK_PASSWORD','PASSWORD_DOES_NOT_MEET_REQUIREMENTS']);
+const providerUnavailable=()=>new ProviderError(503,'Authentication temporarily unavailable','UNAVAILABLE');
+export function firebaseProvider(env,fetcher=fetch){
+ const call=async(action,payload)=>{
+  require(env.FIREBASE_API_KEY,503,'Authentication is not configured');
+  let r,data;
+  try{r=await fetcher('https://identitytoolkit.googleapis.com/v1/accounts:'+action+'?key='+encodeURIComponent(env.FIREBASE_API_KEY),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});data=await r.json()}catch{throw providerUnavailable()}
+  if(!r.ok){
+   const code=typeof data?.error?.message==='string'?data.error.message.split(/[:\s]/,1)[0]:'';
+   if(r.status===429||code==='TOO_MANY_ATTEMPTS_TRY_LATER'||code==='TOO_MANY_ATTEMPTS')throw new ProviderError(429,'Too many attempts. Try again later.','THROTTLED');
+   if(r.status>=500)throw providerUnavailable();
+   if(action==='signUp'&&code==='EMAIL_EXISTS')throw new ProviderError(409,'Unable to create account','EMAIL_EXISTS');
+   if(action==='sendOobCode'&&payload.requestType==='PASSWORD_RESET'&&code==='EMAIL_NOT_FOUND')throw new ProviderError(404,'Unable to reset account','EMAIL_NOT_FOUND');
+   if((action==='signInWithPassword'||action==='lookup')&&credentialCodes.has(code))throw new ProviderError(401,'Unable to sign in with those credentials',code);
+   if(inputCodes.has(code))throw new ProviderError(400,'Enter a valid email and password meeting the password requirements','INVALID_INPUT');
+   throw providerUnavailable();
+  }
+  if(!data||typeof data!=='object'||Array.isArray(data))throw providerUnavailable();
+  return data;
+ };
+ const idToken=s=>require(typeof s.idToken==='string'&&s.idToken.length>0,503,'Authentication temporarily unavailable')&&s.idToken;
+ return {async register(email,password){let data;try{data=await call('signUp',{email,password,returnSecureToken:true})}catch(e){if(e instanceof ProviderError&&e.code==='EMAIL_EXISTS')return;throw e}await call('sendOobCode',{requestType:'VERIFY_EMAIL',idToken:idToken(data)})},
+ async login(email,password){const s=await call('signInWithPassword',{email,password,returnSecureToken:true});const x=await call('lookup',{idToken:idToken(s)});const u=x.users?.[0];require(u?.localId===s.localId&&u.email?.toLowerCase()===email&&!u.disabled,401,'Unable to sign in');require(u.emailVerified===true,403,'Verify your email, then sign in again. Use Resend verification if needed.');return {uid:u.localId,email:u.email.toLowerCase()}},
+ async resend(email,password){const s=await call('signInWithPassword',{email,password,returnSecureToken:true});await call('sendOobCode',{requestType:'VERIFY_EMAIL',idToken:idToken(s)})},
+ async reset(email){try{await call('sendOobCode',{requestType:'PASSWORD_RESET',email})}catch(e){if(!(e instanceof ProviderError&&e.code==='EMAIL_NOT_FOUND'))throw e}}};
 }
 async function rateLimit(db,env,req,email,path){
  require(env.RATE_LIMIT_SALT&&env.RATE_LIMIT_SALT.length>=32,503,'Security configuration incomplete');
@@ -61,8 +83,8 @@ export function createHandler({providerFactory=firebaseProvider}={}){return asyn
  const provider=providerFactory(env);
  if(req.method==='POST'&&['/register','/login','/resend','/reset'].includes(path)){
   const d=await body(req);
-  if(path==='/reset'){const mail=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(mail),400,'Enter a valid email');await rateLimit(db,env,req,mail,path);await provider.reset(mail);return response({ok:true,message:'If the account exists, check your email.'},200,allow)}
-  const {email,password}=credentials(d);await rateLimit(db,env,req,email,path);
+  if(path==='/reset'){const mail=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(mail),400,'Enter a valid email');require(!env.PILOT_ALLOWED_EMAIL||mail===env.PILOT_ALLOWED_EMAIL,403,'Account access is limited during the pilot');await rateLimit(db,env,req,mail,path);await provider.reset(mail);return response({ok:true,message:'If the account exists, check your email.'},200,allow)}
+  const {email,password}=credentials(d);require(!env.PILOT_ALLOWED_EMAIL||email===env.PILOT_ALLOWED_EMAIL,403,'Account access is limited during the pilot');await rateLimit(db,env,req,email,path);
   if(path==='/register'){await provider.register(email,password);return response({ok:true,message:'Check your email for verification, then sign in.'},202,allow)}
   if(path==='/resend'){await provider.resend(email,password);return response({ok:true,message:'Check your inbox for a verification email.'},200,allow)}
   const id=await provider.login(email,password);require(typeof id.uid==='string'&&id.uid.length<=128&&id.email===email,401,'Invalid identity');
