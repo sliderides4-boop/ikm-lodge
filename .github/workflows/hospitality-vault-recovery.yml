@@ -1,7 +1,7 @@
-name: Hospitality vault recovery QA
+name: Hospitality reporting and recovery QA
 on:
   push:
-    branches: [feature/hospitality-vault-recovery]
+    branches: [feature/hospitality-report-clarity]
   workflow_dispatch:
 permissions:
   contents: read

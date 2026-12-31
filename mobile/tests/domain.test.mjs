@@ -67,3 +67,24 @@ test('existing encrypted pending queue rekeys only after old unlock plus matchin
  await assert.rejects(openVault(email,old,storage),/Could not unlock/);
  assert.deepEqual((await openVault(email,next,storage)).data.queue,[event]);
 });
+
+test('mixed-invoice collection reports separate tender, cashier and Harare capture date without double-counting pending receipts',()=>{
+ const room={id:'fixture-room',number:'101',name:'Suite'};
+ const owner={id:'owner-fixture',role:'owner'};
+ const state={actor:owner,rooms:[room],bookings:[{request_id:'stay',room_id:room.id,room_name:'Suite'}],
+  invoices:[{id:'mixed',booking_request_id:'stay',total_cents:12000,paid_cents:12000},{id:'retail',total_cents:1500,paid_cents:1500}],stock:[],
+  receipts:[
+   {id:'a',invoice_id:'mixed',amount_cents:6000,method:'cash',cashier:'Reception A',actor:'a',captured_at:'2026-12-30T21:55:00.000Z',created_at:'2026-12-31T01:00:00.000Z'},
+   {id:'b',invoice_id:'mixed',amount_cents:6000,method:'card',cashier:'Reception B',actor:'b',captured_at:'2026-12-30T22:05:00.000Z',created_at:'2026-12-31T01:00:00.000Z'},
+   {id:'c',invoice_id:'retail',amount_cents:500,method:'mobile',cashier:'Reception B',actor:'b',captured_at:'2026-12-30T22:06:00.000Z',pending:true},
+   {id:'d',invoice_id:'retail',amount_cents:1000,method:'bank',cashier:'Reception B',actor:'b',captured_at:'2026-12-30T22:07:00.000Z'},
+  ]};
+ const day1=report(state,'2026-12-30','2026-12-30'),day2=report(state,'2026-12-31','2026-12-31'),all=report(state,'2026-12-30','2026-12-31');
+ assert.equal(day1.received,6000); assert.equal(day2.received,7000);assert.equal(day2.pending,500);
+ assert.equal(all.received,13000);assert.deepEqual(all.byTender,{cash:6000,card:6000,bank:1000});
+ assert.deepEqual(all.byRoom,{'101 · Suite':12000,'Retail / services':1000});
+ assert.equal(all.byCashier.a.cents,6000);assert.deepEqual(all.byCashier.b.byTender,{card:6000,bank:1000});
+ assert.equal(Object.values(all.byTender).reduce((a,b)=>a+b,0),all.received);
+ const cashier=report({...state,actor:{id:'b',role:'cashier'}},'2026-12-30','2026-12-31');
+ assert.equal(cashier.received,7000);assert.equal(cashier.pending,500);assert.deepEqual(cashier.byTender,{card:6000,bank:1000});
+});
