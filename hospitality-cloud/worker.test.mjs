@@ -51,3 +51,21 @@ test('pilot restricts all authentication routes to the configured email',async()
  assert.equal(f.provider.calls.length,0);
  assert.equal((await f.call('/register',{data:{email:'pilot@example.test',password:PASS}})).status,202);
 });
+test('private two-role pilot allows only approved identities and prevents receptionist owner elevation',async()=>{
+ const f=setup();f.env.PILOT_ALLOWED_EMAIL='cashier@example.test';f.env.PILOT_OWNER_EMAIL='owner@example.test';
+ for(const path of ['/register','/login','/reset','/resend']){
+  assert.equal((await f.call(path,{data:{email:'unknown@example.test',password:PASS}})).status,403);
+ }
+ const cashier=await f.user('cashier@example.test');
+ assert.equal((await f.call('/onboard',{token:cashier,data:{mode:'owner',name:'Cashier',property:'Forbidden'}})).status,403);
+ const ownerToken=await f.user('owner@example.test');
+ assert.equal((await f.call('/onboard',{token:ownerToken,data:{mode:'cashier',name:'Owner',code:'f'.repeat(64)}})).status,403);
+ assert.equal((await f.call('/onboard',{token:ownerToken,data:{mode:'owner',name:'Owner',property:'Pilot property'}})).status,201);
+ assert.equal((await f.call('/invite',{token:ownerToken,data:{email:'unknown@example.test'}})).status,403);
+ const invite=await f.call('/invite',{token:ownerToken,data:{email:'cashier@example.test'}});assert.equal(invite.status,201);
+ assert.equal((await f.call('/onboard',{token:cashier,data:{mode:'cashier',name:'Reception',code:invite.data.code}})).data.actor.role,'cashier');
+ assert.equal((await f.call('/invite',{token:cashier,data:{email:'unknown@example.test'}})).status,403);
+ assert.equal((await f.call('/snapshot',{token:cashier,method:'GET'})).status,200);
+ f.env.PILOT_ALLOWED_EMAIL='';assert.equal((await f.call('/snapshot',{token:cashier,method:'GET'})).status,503);
+ assert.equal((await f.call('/logout',{token:cashier})).status,200);
+});

@@ -14,6 +14,18 @@ const changes=r=>r.meta?.changes||0;
 function response(body,status=200,origin){const h={'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};if(origin){h['Access-Control-Allow-Origin']=origin;h.Vary='Origin';h['Access-Control-Allow-Headers']='Authorization, Content-Type';h['Access-Control-Allow-Methods']='GET, POST, OPTIONS'}return new Response(JSON.stringify(body),{status,headers:h})}
 async function body(req){require(req.headers.get('Content-Type')?.includes('application/json'),415,'JSON required');const size=Number(req.headers.get('Content-Length')||0);require(size<=16000,413,'Request too large');const reader=req.body?.getReader();require(reader,400,'Request body required');const chunks=[];let total=0;while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>16000){await reader.cancel();throw new HttpError(413,'Request too large')}chunks.push(value)}const bytes=new Uint8Array(total);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.byteLength}const s=new TextDecoder().decode(bytes);let v;try{v=JSON.parse(s)}catch{throw new HttpError(400,'Invalid JSON')}require(v&&typeof v==='object'&&!Array.isArray(v),400,'Invalid request');return v}
 function credentials(d){const email=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(email)&&typeof d.password==='string'&&d.password.length>=8&&d.password.length<=128,400,'Enter a valid email and password (8–128 characters)');return {email,password:d.password}}
+// Retain the existing single-email pilot; a second, configured owner email
+// activates the private two-role trial. Configuration errors fail closed.
+function pilotRole(env,email){
+ const cashier=env.PILOT_ALLOWED_EMAIL,owner=env.PILOT_OWNER_EMAIL;
+ if(owner){
+  require(validEmail(owner)&&validEmail(cashier)&&owner!==cashier,503,'Pilot account configuration invalid');
+  require(email===owner||email===cashier,403,'Account access is limited during the pilot');
+  return email===owner?'owner':'cashier';
+ }
+ if(cashier)require(email===cashier,403,'Account access is limited during the pilot');
+ return null;
+}
 function named(d){return require(trim(d.name,100),400,'Enter a valid display name')}
 function authError(){return new HttpError(401,'Unable to sign in with those credentials')}
 class ProviderError extends HttpError{constructor(status,message,code){super(status,message);this.code=code}}
@@ -83,8 +95,8 @@ export function createHandler({providerFactory=firebaseProvider}={}){return asyn
  const provider=providerFactory(env);
  if(req.method==='POST'&&['/register','/login','/resend','/reset'].includes(path)){
   const d=await body(req);
-  if(path==='/reset'){const mail=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(mail),400,'Enter a valid email');require(!env.PILOT_ALLOWED_EMAIL||mail===env.PILOT_ALLOWED_EMAIL,403,'Account access is limited during the pilot');await rateLimit(db,env,req,mail,path);await provider.reset(mail);return response({ok:true,message:'If the account exists, check your email.'},200,allow)}
-  const {email,password}=credentials(d);require(!env.PILOT_ALLOWED_EMAIL||email===env.PILOT_ALLOWED_EMAIL,403,'Account access is limited during the pilot');await rateLimit(db,env,req,email,path);
+  if(path==='/reset'){const mail=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(mail),400,'Enter a valid email');pilotRole(env,mail);await rateLimit(db,env,req,mail,path);await provider.reset(mail);return response({ok:true,message:'If the account exists, check your email.'},200,allow)}
+  const {email,password}=credentials(d);pilotRole(env,email);await rateLimit(db,env,req,email,path);
   if(path==='/register'){await provider.register(email,password);return response({ok:true,message:'Check your email for verification, then sign in.'},202,allow)}
   if(path==='/resend'){await provider.resend(email,password);return response({ok:true,message:'Check your inbox for a verification email.'},200,allow)}
   const id=await provider.login(email,password);require(typeof id.uid==='string'&&id.uid.length<=128&&id.email===email,401,'Invalid identity');
@@ -93,8 +105,10 @@ export function createHandler({providerFactory=firebaseProvider}={}){return asyn
  }
  const id=await identity(req,db);
  if(path==='/logout'&&req.method==='POST'){await run(db,'DELETE FROM sessions WHERE hash=?',id.hash);return response({ok:true},200,allow)}
+ const assignedRole=pilotRole(env,id.email);
  if(path==='/onboard'&&req.method==='POST'){
-  const d=await body(req);const a=await actor(db,id);if(a)return response({actor:a},200,allow);
+  const d=await body(req);const a=await actor(db,id);if(a){require(!assignedRole||a.role===assignedRole,403,'Pilot role mismatch');return response({actor:a},200,allow)}
+  require(!assignedRole||d.mode===assignedRole,403,'Use the role assigned for this private pilot');
   const name=named(d);
   if(d.mode==='owner'){
    const property=require(trim(d.property,120),400,'Enter your property name'),pid=crypto.randomUUID();
@@ -108,8 +122,9 @@ export function createHandler({providerFactory=firebaseProvider}={}){return asyn
   return response({actor:await requireActor(db,id)},201,allow)
  }
  const a=await requireActor(db,id);
+ require(!assignedRole||a.role===assignedRole,403,'Pilot role mismatch');
  if(path==='/invite'&&req.method==='POST'){
-  require(a.role==='owner',403,'Owner permission required');const d=await body(req),email=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(email)&&email!==a.email,400,'Enter receptionist email');const raw=token();await run(db,'INSERT INTO invites(hash,property_id,email,expires_at,created_by) VALUES(?,?,?,?,?)',await sha(raw),a.property_id,email,now()+86400000,a.id);return response({code:raw,expires_at:now()+86400000},201,allow)
+  require(a.role==='owner',403,'Owner permission required');const d=await body(req),email=typeof d.email==='string'?d.email.trim().toLowerCase():'';require(validEmail(email)&&email!==a.email,400,'Enter receptionist email');if(env.PILOT_OWNER_EMAIL)require(pilotRole(env,email)==='cashier',403,'Invite the approved pilot receptionist');const raw=token();await run(db,'INSERT INTO invites(hash,property_id,email,expires_at,created_by) VALUES(?,?,?,?,?)',await sha(raw),a.property_id,email,now()+86400000,a.id);return response({code:raw,expires_at:now()+86400000},201,allow)
  }
  if(path==='/staff'&&req.method==='GET'){require(a.role==='owner',403,'Owner permission required');const r=await bind(db,'SELECT uid,name,email,role,active FROM members WHERE property_id=? ORDER BY role DESC,name',a.property_id).all();return response({members:r.results},200,allow)}
  if(path==='/staff/revoke'&&req.method==='POST'){require(a.role==='owner',403,'Owner permission required');const d=await body(req);require(typeof d.uid==='string'&&d.uid.length<=128,400,'Invalid staff');const result=await run(db,"UPDATE members SET active=0 WHERE uid=? AND property_id=? AND role='cashier' AND active=1",d.uid,a.property_id);require(changes(result),404,'Active receptionist not found');return response({ok:true},200,allow)}
