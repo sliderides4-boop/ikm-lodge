@@ -69,3 +69,49 @@ test('private two-role pilot allows only approved identities and prevents recept
  f.env.PILOT_ALLOWED_EMAIL='';assert.equal((await f.call('/snapshot',{token:cashier,method:'GET'})).status,503);
  assert.equal((await f.call('/logout',{token:cashier})).status,200);
 });
+
+test('late committed receipt replay recovers a lost acknowledgement without accepting old new operations',async()=>{
+ const originalNow=Date.now,t0=Date.now();
+ try{
+  const {syncQueue,ApiError}=await import('../mobile/src/api.js');
+  const {offlineValid}=await import('../mobile/src/storage.js');
+  assert.equal(offlineValid({lastAuthorizedAt:t0},t0-1),false);
+  assert.equal(offlineValid({lastAuthorizedAt:t0},t0+86400000),true);
+  assert.equal(offlineValid({lastAuthorizedAt:t0},t0+86400001),false);
+  const f=setup(),a=await f.owner('a@example.test');
+  const r=room('101');assert.equal((await f.call('/operations',{token:a.token,data:r})).status,200);
+  const invite=(await f.call('/invite',{token:a.token,data:{email:'c@example.test'}})).data.code,c=await f.user('c@example.test');
+  assert.equal((await f.call('/onboard',{token:c,data:{mode:'cashier',name:'Cashier',code:invite}})).status,201);
+  const b=op('booking_create',{check_in:harareDate(),check_out:nextDate(harareDate(),1),guests:1,guest_name:'Fictional Guest',guest_email:'guest@example.test',guest_phone:'0000000',room_id:r.id});
+  assert.equal((await f.call('/operations',{token:c,data:b})).status,200);
+  const i=op('invoice_issue',{booking_request_id:b.id,customer:'',items:[],expected_total_cents:5000});
+  assert.equal((await f.call('/operations',{token:c,data:i})).status,200);
+  const base=(await f.call('/snapshot',{token:c,method:'GET'})).data;
+  const event=op('receipt_record',{invoice_id:i.id,amount_cents:2000,method:'cash',payment_ref:''}),old=op('receipt_record',{...event.data,amount_cents:1000});
+  const transport=async(path,{method='GET',token,data}={})=>{const res=await f.call(path,{method,token,data});if(res.status>=400)throw new ApiError(res.data.detail,res.status);return res.data};
+  const interrupted=await syncQueue({base,queue:[event,old],token:c,persist:async()=>assert.fail('interrupted operation must remain queued'),fetcher:async(path,opts)=>{if(path==='/operations'){await transport(path,opts);throw Error('Lost acknowledgement')}return transport(path,opts)}});
+  assert.deepEqual(interrupted.queue,[event,old]);
+  const afterCommit=(await f.call('/snapshot',{token:a.token,method:'GET'})).data;
+  assert.equal(afterCommit.receipts.length,1);assert.equal(afterCommit.invoices[0].paid_cents,2000);
+  // Re-login with fresh authorization after 31 days. Never modify original capture timestamps.
+  Date.now=()=>t0+31*86400000;
+  const owner=(await f.call('/login',{data:{email:a.email,password:PASS}})).data.access_token;
+  const cashier=(await f.call('/login',{data:{email:'c@example.test',password:PASS}})).data.access_token;
+  const fresh={...op('receipt_record',{...event.data,amount_cents:1000}),captured_at:new Date(Date.now()).toISOString()};
+  const future={...fresh,id:crypto.randomUUID(),captured_at:new Date(Date.now()+300001).toISOString()};
+  assert.equal((await f.call('/operations',{token:cashier,data:future})).status,422);
+  const saved=[];
+  const late=await syncQueue({base,queue:[...interrupted.queue,fresh],token:cashier,fetcher:transport,persist:async(s,q)=>saved.push({s,q})});
+  assert.deepEqual(late.queue,[old,fresh]);assert.equal(late.error.id,old.id);assert.equal(late.error.status,422);assert.equal(saved.length,1);
+  assert.deepEqual(saved[0].q,[old,fresh]);assert.equal(saved[0].s.receipts.length,1);
+  assert.equal((await f.call('/operations',{token:cashier,data:{...event,data:{...event.data,amount_cents:1999}}})).status,409);
+  assert.equal((await f.call('/operations',{token:owner,data:event})).status,409);
+  const final=(await f.call('/snapshot',{token:owner,method:'GET'})).data;
+  assert.equal(final.receipts.length,1);assert.equal(final.invoices[0].paid_cents,2000);
+  const db=f.env.DB.db;
+  assert.equal(db.prepare('SELECT count(*) n FROM operations WHERE id IN (?,?)').get(old.id,fresh.id).n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM operations WHERE id=?').get(event.id).n,1);
+  assert.equal((await f.call('/staff/revoke',{token:owner,data:{uid:base.actor.id}})).status,200);
+  assert.equal((await f.call('/operations',{token:cashier,data:event})).status,403);
+ }finally{Date.now=originalNow}
+});
